@@ -1,51 +1,95 @@
-# Outlo Mail
+<div align="center">
 
-Outlo Mail is an open source mail client for the Linux desktop. It has the layout and the shortcuts you know from Outlook on Windows, and it works with Outlook.com, Microsoft 365, Gmail and any IMAP account.
+# :incoming_envelope: Outlo Mail
 
-The project is in early development. There is no release yet.
+[![GitHub Release](https://img.shields.io/github/v/release/SiroxCW/Outlo?style=for-the-badge)](https://github.com/SiroxCW/Outlo/releases)
+[![Tests](https://img.shields.io/github/actions/workflow/status/SiroxCW/Outlo/ci.yml?style=for-the-badge&label=tests)](https://github.com/SiroxCW/Outlo/actions/workflows/ci.yml)
+[![GitHub License](https://img.shields.io/github/license/SiroxCW/Outlo?style=for-the-badge)](https://github.com/SiroxCW/Outlo/blob/main/LICENSE)
 
-## Development
+### **An open source Outlook-like mail client for Linux**
 
-You need Node.js 22.12 or newer.
+_Outlo Mail is in early development and does not have a public release yet._
+
+![Outlo Mail](.github/screenshots/preview_main.png)
+
+</div>
+
+|                      Light Mode                      |                       Drafts                       |
+| :--------------------------------------------------: | :------------------------------------------------------: |
+| ![Light Mode](.github/screenshots/preview_light.png) | ![Drafts](.github/screenshots/preview_compose.png) |
+
+## Features
+
+- **Work and school accounts**: Supports personal Microsoft accounts as well as Microsoft 365 work and school accounts, either with native Microsoft Graph sync or in an isolated web mode.
+- **Multiple accounts and inboxes in one place**: Run several personal and work/school accounts side by side in one window, including multiple web-mode accounts with separate sessions so sign-ins never overwrite each other. A unified inbox across accounts is next.
+- **A real desktop client, not a web wrapper**: Native accounts keep mail in a local SQLite database for offline use, instant local search, background sync of changes, and no ads.
+- **More to come**: Gmail and generic IMAP/SMTP accounts, native Calendar and People views, and Linux desktop integration (tray, notifications, Flathub) are all on the way.
+
+**Layout and reading**
+
+- App bar, Home and View ribbon, folder pane, Focused/Other message list, and reading pane, with resizable panels and a custom or system title bar.
+- Conversation view groups threads into a single row in the list and stacks the full conversation in the reading pane.
+- Light and dark themes follow your system or switch manually, including dark-mode color adjustment for HTML mail and a toggle to view a message on a white background.
+
+**Mail and search**
+
+- Write new drafts, reply, reply all, and forward with rich-text formatting.
+- Mark read/unread, flag, move, archive, delete, and mark junk. Changes apply locally right away and queue to sync with the server, including after being offline.
+- Local full-text search across headers and stored message bodies, plus filters (unread, flagged, to me, has files) and five sort orders.
+
+**Privacy and security**
+
+- HTML mail is sanitized and rendered in a sandboxed frame without scripts, and remote images are blocked by default.
+- Talks directly to your mail provider, stores sign-in tokens in your desktop keyring (GNOME Keyring or KWallet), and has no ads or telemetry.
+- Demo mode fills a separate database with generated mail so you can try the app without adding an account.
+
+## Planned
+
+- Gmail and generic IMAP/SMTP accounts with a unified inbox.
+- System tray, `mailto:` handling, and desktop notifications.
+- Native Calendar and People views (currently available in web mode).
+- Pre-built releases and Flathub packaging.
+
+## Running from source
+
+Requires a Linux desktop and **Node.js 22.12** or newer.
 
 ```sh
+git clone https://github.com/SiroxCW/Outlo.git
+cd Outlo
 npm install
 npm run dev
 ```
 
-| Command             | What it does                                                          |
-| ------------------- | --------------------------------------------------------------------- |
-| `npm run dev`       | Starts the app with hot reload                                        |
-| `npm run dev:demo`  | Starts the app with hot reload on the demo data                       |
-| `npm test`          | Runs the unit tests                                                   |
-| `npm run lint`      | Checks the code with ESLint                                           |
-| `npm run typecheck` | Checks the types                                                      |
-| `npm run format`    | Formats the code with Prettier                                        |
-| `npm run package`   | Builds the AppImage, .deb and .rpm packages into `dist/`              |
-| `npm run icons`     | Renders `resources/icon.svg` into the PNG sizes in `resources/icons/` |
+To start directly with sample data instead of signing in:
 
-Building the .deb and .rpm packages on Fedora needs the `libxcrypt-compat` package.
-
-The app starts without accounts. "Open the demo" on the first screen fills it with invented mail, and so does `npm run dev:demo`. The demo has a database of its own and never mixes with real accounts. A development build keeps its data in `~/.config/outlo-dev`. Delete that folder to start again from nothing.
-
-The Flatpak manifest is in `packaging/flatpak/`. It is a first working version and not yet ready for Flathub.
-
-## Source layout
-
+```sh
+npm run dev:demo
 ```
-src/main/       Electron main process: windows, security, starting the core
-src/preload/    bridge between the UI and the core
-src/renderer/   user interface (React and Fluent UI)
-src/core/       background process: database, mail sync, demo data
-src/shared/     code and types used by all of them
-resources/      icons
-packaging/      Flatpak manifest
+
+You can also click **Open the demo** on the welcome screen. Development builds store their data in `~/.config/outlo-dev`; delete that folder to start fresh.
+
+### Packaging
+
+```sh
+npm run package
 ```
+
+Builds AppImage, `.deb`, and `.rpm` packages into `dist/`. On Fedora, building `.deb` and `.rpm` packages requires `libxcrypt-compat`. A first working Flatpak manifest is in `packaging/flatpak/`, though it is not ready for Flathub yet.
+
+
+## Logs
+
+You can open the log folder from the settings menu (stored under `~/.config/outlo/logs`, or `~/.config/outlo-dev/logs` for development builds). Logs do not contain email addresses, names, or message contents. Start the app with `OUTLO_LOG_LEVEL=debug` for more detailed output when reporting a bug.
 
 ## License
 
-Outlo Mail is free software under the GNU General Public License, version 3. See [LICENSE](LICENSE).
+Outlo Mail is licensed under the [GNU General Public License v3.0](LICENSE).
 
-The app includes the Selawik font by Microsoft under the SIL Open Font License. The licence text is in `src/renderer/public/fonts/LICENSE.txt`.
+Credits: [SiroxCW](https://github.com/SiroxCW), [phimaster0303](https://github.com/phimaster0303)
 
-Outlo Mail is an independent project. It is not affiliated with, endorsed by or sponsored by Microsoft. Outlook and Microsoft are trademarks of the Microsoft group of companies.
+The app includes Microsoft's Selawik font under the SIL Open Font License (see `src/renderer/public/fonts/LICENSE.txt`).
+
+The app icon incorporates the Linux mascot [Tux](https://commons.wikimedia.org/wiki/File:Tux.png) by Larry Ewing (`lewing@isc.tamu.edu`) and The GIMP.
+
+Outlo Mail is an independent project and is not affiliated with, endorsed by, or sponsored by Microsoft. Outlook and Microsoft are trademarks of the Microsoft group of companies.
