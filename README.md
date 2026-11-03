@@ -15,7 +15,7 @@ _Outlo Mail is in early development and does not have a public release yet._
 </div>
 
 |                      Light Mode                      |                       Drafts                       |
-| :--------------------------------------------------: | :------------------------------------------------------: |
+| :--------------------------------------------------: | :------------------------------------------------: |
 | ![Light Mode](.github/screenshots/preview_light.png) | ![Drafts](.github/screenshots/preview_compose.png) |
 
 ## Features
@@ -76,7 +76,6 @@ npm run package
 ```
 
 Builds AppImage, `.deb`, and `.rpm` packages into `dist/`. On Fedora, building `.deb` and `.rpm` packages requires `libxcrypt-compat`. A first working Flatpak manifest is in `packaging/flatpak/`, though it is not ready for Flathub yet.
-
 
 ## Logs
 
