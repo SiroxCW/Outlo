@@ -81,6 +81,14 @@ Builds AppImage, `.deb`, and `.rpm` packages into `dist/`. On Fedora, building `
 
 You can open the log folder from the settings menu (stored under `~/.config/outlo/logs`, or `~/.config/outlo-dev/logs` for development builds). Logs do not contain email addresses, names, or message contents. Start the app with `OUTLO_LOG_LEVEL=debug` for more detailed output when reporting a bug.
 
+## Contributors
+
+Thank you to everyone who reports issues, shares ideas, and contributes code.
+
+<a href="https://github.com/SiroxCW/Outlo/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=SiroxCW/Outlo" alt="Outlo Mail contributors" />
+</a>
+
 ## License
 
 Outlo Mail is licensed under the [GNU General Public License v3.0](LICENSE).
