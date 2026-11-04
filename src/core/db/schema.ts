@@ -210,4 +210,33 @@ export const MIGRATIONS: string[] = [
     next_attempt_at INTEGER NOT NULL DEFAULT 0
   ) STRICT;
   `,
+
+  // Sending. send_requested_at is set while a draft waits in the Outbox to be sent, and
+  // send_folder_id is the folder it waits to go back to if the provider refuses it.
+  // send_attempted is set once the request to send left: if the answer did not arrive, the
+  // message may be sent already, and it is not sent a second time. send_error holds why the
+  // provider refused the last try.
+  `
+  ALTER TABLE drafts ADD COLUMN send_requested_at INTEGER;
+  ALTER TABLE drafts ADD COLUMN send_folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL;
+  ALTER TABLE drafts ADD COLUMN send_attempted INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE drafts ADD COLUMN send_error TEXT;
+  `,
+
+  // Drafts written elsewhere. is_draft is set while a message is a draft, at the provider or
+  // here, and bcc_recipients holds who it goes to in secret, which a draft needs to open in the
+  // editor. A drafts row with adopted set belongs to a draft written elsewhere: its text was
+  // taken from the message when it opened here. The Drafts folders are read again from the
+  // start to learn which of their messages are drafts. Demo drafts have no provider.
+  `
+  ALTER TABLE messages ADD COLUMN is_draft INTEGER NOT NULL DEFAULT 0 CHECK (is_draft IN (0, 1));
+  ALTER TABLE messages ADD COLUMN bcc_recipients TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE drafts ADD COLUMN adopted INTEGER NOT NULL DEFAULT 0;
+  UPDATE messages SET is_draft = 1,
+    bcc_recipients = (SELECT bcc_recipients FROM drafts WHERE message_id = messages.id)
+  WHERE id IN (SELECT message_id FROM drafts);
+  UPDATE messages SET is_draft = 1
+  WHERE remote_id IS NULL AND folder_id IN (SELECT id FROM folders WHERE role = 'drafts');
+  UPDATE folders SET sync_link = NULL, sync_pending = 1 WHERE role = 'drafts';
+  `,
 ];

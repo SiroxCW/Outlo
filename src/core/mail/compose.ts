@@ -76,12 +76,20 @@ function formatSent(time: number): string {
   return `${day} ${date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
 }
 
-// The inside of the body of an HTML mail, with the styles from its head, which its classes need.
-function innerHtml(html: string): string {
+// The inside of the body of an HTML mail, and the styles from its head, which its classes need.
+function htmlParts(html: string): { styles: string; content: string } {
   const head = /<head[\s>][\s\S]*?<\/head>/i.exec(html)?.[0] ?? '';
   const styles = head.match(/<style[\s>][\s\S]*?<\/style>/gi) ?? [];
   const body = /<body[^>]*>([\s\S]*?)(<\/body>|$)/i.exec(html);
-  return styles.join('') + (body ? body[1]! : html.replace(/<\/?(html|head)[^>]*>/gi, ''));
+  return {
+    styles: styles.join(''),
+    content: body ? body[1]! : html.replace(/<\/?(html|head)[^>]*>/gi, ''),
+  };
+}
+
+function innerHtml(html: string): string {
+  const { styles, content } = htmlParts(html);
+  return styles + content;
 }
 
 // The earlier message below a reply or forward, as Outlook writes it: a line, who wrote it to
@@ -108,6 +116,40 @@ export function buildQuote(
     '<div id="divRplyFwdMsg" dir="ltr"><font face="Calibri, sans-serif" style="font-size:11pt">' +
     `${header}</font><div>&nbsp;</div></div><div>${content}</div>`
   );
+}
+
+// Where the earlier message begins in an answer or forward: the marks Outlook puts before it,
+// which this app writes as well. In plain text, Outlook puts a line of underscores.
+const QUOTE_START =
+  /<div\b[^>]*\bid="?(appendonsend|divRplyFwdMsg|mail-editor-reference-message-container)\b|<hr\b[^>]*>(?=\s*<div\b[^>]*\bid="?divRplyFwdMsg\b)/i;
+const TEXT_QUOTE_START = /^_{10,}[ \t]*$/m;
+
+// A draft written elsewhere, taken apart as the editor needs it: what the user wrote, and the
+// earlier message below it, which stays as it is.
+export function splitDraftBody(body: MessageBody): { text: string; quote: string } {
+  if (body.contentType === 'text') {
+    const start = TEXT_QUOTE_START.exec(body.content)?.index ?? body.content.length;
+    const text = body.content.slice(0, start).trimEnd();
+    const quote = body.content.slice(start);
+    return {
+      text:
+        text === ''
+          ? ''
+          : text
+              .split(/\r?\n/)
+              .map((line) => `<p>${escapeHtml(line)}</p>`)
+              .join(''),
+      quote: quote === '' ? '' : `<div>${escapeHtml(quote).replace(/\r?\n/g, '<br>')}</div>`,
+    };
+  }
+  const { styles, content } = htmlParts(body.content);
+  const start = QUOTE_START.exec(content)?.index;
+  if (start === undefined) return { text: content.trim(), quote: '' };
+  return {
+    // Without the empty lines before the quote, which go back in when it is saved.
+    text: content.slice(0, start).replace(/(\s|<br\s*\/?>)+$/i, ''),
+    quote: styles + content.slice(start),
+  };
 }
 
 // The editor writes paragraphs without spacing in between, and an empty one for an empty line.

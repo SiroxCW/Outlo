@@ -32,6 +32,7 @@ import {
   draftPreview,
   responseRecipients,
   responseSubject,
+  splitDraftBody,
 } from './compose';
 import { toFtsTerms } from './fts-query';
 import { bodyText } from './text';
@@ -55,11 +56,14 @@ interface WaitingChange {
 }
 type WaitingChanges = Partial<Record<OperationKind, WaitingChange>>;
 
+// A draft that does not wait in the Outbox to be sent.
+const IS_DRAFT = `(m.is_draft = 1 AND NOT EXISTS (SELECT 1 FROM drafts d
+  WHERE d.message_id = m.id AND d.send_requested_at IS NOT NULL))`;
+
 const SUMMARY_COLUMNS = `
   m.id, m.account_id, m.folder_id, m.thread_id, m.subject, m.preview, m.from_name,
   m.from_address, m.to_recipients, m.received_at, m.is_read, m.is_flagged, m.is_focused,
-  m.has_attachments, m.importance,
-  EXISTS (SELECT 1 FROM drafts d WHERE d.message_id = m.id) AS is_draft`;
+  m.has_attachments, m.importance, ${IS_DRAFT} AS is_draft`;
 
 export interface NewFolder {
   accountId: number;
@@ -85,6 +89,7 @@ export interface NewMessage {
   isFocused: boolean;
   hasAttachments: boolean;
   importance: Importance;
+  isDraft?: boolean;
 }
 
 // A folder as the provider reports it. The list given to saveRemoteFolders is always complete.
@@ -133,6 +138,9 @@ export interface Operation {
   attempts: number;
 }
 
+// A draft the provider does not have as it is here: a newer version, or the wish to send it.
+const DRAFT_DUE = '(d.version > d.saved_version OR d.send_requested_at IS NOT NULL)';
+
 // A draft as it goes to the provider.
 export interface DraftToSend {
   messageId: number;
@@ -141,7 +149,11 @@ export interface DraftToSend {
   kind: DraftKind;
   sourceRemoteId: string | null;
   version: number;
+  savedVersion: number;
   attempts: number;
+  // The user asked to send it, and whether a request to send it already left.
+  sending: boolean;
+  sendAttempted: boolean;
   subject: string;
   to: Address[];
   cc: Address[];
@@ -393,7 +405,7 @@ export class MailStore {
       this.sql(
         `SELECT m.thread_id, count(*) AS size, sum(m.folder_id = ? AND m.is_read = 0) AS unread,
            max(m.is_flagged) AS flagged, max(m.has_attachments) AS files,
-           max(EXISTS (SELECT 1 FROM drafts d WHERE d.message_id = m.id)) AS drafts
+           max(${IS_DRAFT}) AS drafts
          FROM messages m JOIN folders f ON f.id = m.folder_id WHERE ${inThreads}
          GROUP BY m.thread_id`,
       )
@@ -401,11 +413,11 @@ export class MailStore {
         .map((row) => [row.thread_id as number, row]),
     );
     const senders = new Map<number, Address[]>();
-    // A draft written here has not been sent by anyone yet.
+    // A draft has not been sent by anyone yet.
     const rows = this.sql(
       `SELECT m.thread_id, m.from_name, m.from_address
        FROM messages m JOIN folders f ON f.id = m.folder_id WHERE ${inThreads}
-         AND NOT EXISTS (SELECT 1 FROM drafts d WHERE d.message_id = m.id)
+         AND m.is_draft = 0
        ORDER BY m.thread_id, m.received_at DESC, m.id DESC`,
     ).all(threadIds, folderId);
     for (const row of rows) {
@@ -681,6 +693,11 @@ export class MailStore {
     );
     // The round of its new folder, so a round that runs there does not take it for gone.
     const update = this.sql('UPDATE messages SET folder_id = ?, sync_round = ? WHERE id = ?');
+    const stopSending = this.sql(
+      `UPDATE drafts SET send_requested_at = NULL, send_attempted = 0
+       WHERE message_id = ? AND send_requested_at IS NOT NULL
+       RETURNING (SELECT remote_id FROM folders WHERE id = send_folder_id) AS folder_remote_id`,
+    );
     const changed = new Set<number>();
     for (const id of ids) {
       const message = find.get(id);
@@ -700,8 +717,11 @@ export class MailStore {
       this.addCounts(from, -1, -unread);
       this.addCounts(to.id as number, 1, unread);
       changed.add(from).add(to.id as number);
+      // A message that waits to be sent is not sent once it is taken out of the Outbox. The
+      // provider still has it where it was before it went there.
+      const sending = stopSending.get(id);
       if (remoteId !== null) {
-        const before = message.folder_remote_id as string;
+        const before = (sending?.folder_remote_id ?? message.folder_remote_id) as string;
         this.queue(accountId, 'move', remoteId, to.remote_id as string, before, now);
       }
     }
@@ -970,6 +990,7 @@ export class MailStore {
         isFocused: true,
         hasAttachments: false,
         importance: 'normal',
+        isDraft: true,
       });
       // A round that reads the folder from the start meanwhile must not take it for gone.
       this.sql('UPDATE messages SET sync_round = ? WHERE id = ?').run(
@@ -1005,7 +1026,41 @@ export class MailStore {
       text: row.text as string,
       quote: row.quote as string,
       sourceId: row.source_id as number | null,
+      sendError: row.send_error as string | null,
     };
+  }
+
+  // A draft opens in the editor. One written elsewhere is taken from its text: what the user
+  // wrote above, the earlier message below. Null when the message is no draft, or its text is
+  // not here yet.
+  openDraft(id: number): Draft | null {
+    return this.transaction(() => {
+      const existing = this.getDraft(id);
+      if (existing) return existing;
+      const row = this.sql(
+        `SELECT m.bcc_recipients, m.from_address, b.content_type, b.content, a.display_name,
+           a.email FROM messages m JOIN message_bodies b ON b.message_id = m.id
+         JOIN accounts a ON a.id = m.account_id WHERE m.id = ? AND m.is_draft = 1`,
+      ).get(id);
+      if (!row) return null;
+      const { text, quote } = splitDraftBody({
+        contentType: row.content_type as MessageBody['contentType'],
+        content: row.content as string,
+      });
+      this.sql(
+        `INSERT INTO drafts (message_id, kind, bcc_recipients, text, quote, adopted)
+         VALUES (?, 'new', ?, ?, ?, 1)`,
+      ).run(id, row.bcc_recipients as string, text, quote);
+      // The provider leaves out the sender of a draft until it is sent.
+      if (row.from_address === '') {
+        this.sql('UPDATE messages SET from_name = ?, from_address = ? WHERE id = ?').run(
+          row.display_name as string,
+          row.email as string,
+          id,
+        );
+      }
+      return this.getDraft(id);
+    });
   }
 
   // Stores what the user wrote as a new version for the provider. Returns the folders whose
@@ -1031,12 +1086,13 @@ export class MailStore {
       const quote = row.quote as string;
       this.sql(
         `UPDATE messages SET subject = ?, preview = ?, to_recipients = ?, cc_recipients = ?,
-           received_at = ?, sync_round = ? WHERE id = ?`,
+           bcc_recipients = ?, received_at = ?, sync_round = ? WHERE id = ?`,
       ).run(
         content.subject,
         draftPreview(content.text, quote),
         to,
         cc,
+        bcc,
         now,
         row.sync_round as number,
         id,
@@ -1050,13 +1106,20 @@ export class MailStore {
     });
   }
 
-  // The editor of a draft closed. A draft nobody wrote in goes: the provider never had it.
+  // The editor of a draft closed. A draft started here that nobody wrote in goes: the provider
+  // never had it. One written elsewhere that nobody changed here is taken from its text again
+  // when it opens next, so a change made elsewhere meanwhile shows.
   closeDraft(id: number): number[] {
     return this.transaction(() => {
+      this.sql(
+        `DELETE FROM drafts WHERE message_id = ? AND adopted = 1 AND version = 0
+           AND send_requested_at IS NULL`,
+      ).run(id);
       const folderIds = this.threadFolders(id);
       const row = this.sql(
         `DELETE FROM messages WHERE id = ?1 AND remote_id IS NULL
-           AND EXISTS (SELECT 1 FROM drafts WHERE message_id = ?1 AND version = 0)
+           AND EXISTS (SELECT 1 FROM drafts WHERE message_id = ?1 AND version = 0
+             AND adopted = 0 AND send_requested_at IS NULL)
          RETURNING folder_id`,
       ).get(id);
       if (!row) return [];
@@ -1102,9 +1165,13 @@ export class MailStore {
   // Drafts that were started but never written in, left behind when the app closed.
   removeUntouchedDrafts(): number[] {
     return this.transaction(() => {
+      this.sql(
+        'DELETE FROM drafts WHERE adopted = 1 AND version = 0 AND send_requested_at IS NULL',
+      ).run();
       const rows = this.sql(
         `DELETE FROM messages WHERE remote_id IS NULL
-           AND id IN (SELECT message_id FROM drafts WHERE version = 0)
+           AND id IN (SELECT message_id FROM drafts WHERE version = 0 AND adopted = 0
+             AND send_requested_at IS NULL)
          RETURNING folder_id`,
       ).all();
       for (const row of rows) this.addCounts(row.folder_id as number, -1, 0);
@@ -1126,7 +1193,7 @@ export class MailStore {
   listDueDrafts(accountId: number, now: number, limit: number): DraftToSend[] {
     return this.sql(
       `SELECT d.message_id FROM drafts d JOIN messages m ON m.id = d.message_id
-       WHERE m.account_id = ? AND d.version > d.saved_version AND d.next_attempt_at <= ?
+       WHERE m.account_id = ? AND ${DRAFT_DUE} AND d.next_attempt_at <= ?
        ORDER BY d.next_attempt_at, d.message_id LIMIT ?`,
     )
       .all(accountId, now, limit)
@@ -1146,7 +1213,10 @@ export class MailStore {
       kind: row.kind as DraftKind,
       sourceRemoteId: row.source_remote_id as string | null,
       version: row.version as number,
+      savedVersion: row.saved_version as number,
       attempts: row.attempts as number,
+      sending: row.send_requested_at !== null,
+      sendAttempted: row.send_attempted === 1,
       subject: row.subject as string,
       to: JSON.parse(row.to_recipients as string) as Address[],
       cc: JSON.parse(row.cc_recipients as string) as Address[],
@@ -1163,14 +1233,15 @@ export class MailStore {
   nextDraftAt(accountId: number): number | null {
     const row = this.sql(
       `SELECT min(d.next_attempt_at) AS next FROM drafts d JOIN messages m ON m.id = d.message_id
-       WHERE m.account_id = ? AND d.version > d.saved_version`,
+       WHERE m.account_id = ? AND ${DRAFT_DUE}`,
     ).get(accountId);
     return (row?.next as number | null) ?? null;
   }
 
   // The provider made the draft, in its Drafts folder. If it is in another folder here, it is
-  // moved there too. False when the draft was thrown away meanwhile: then the one the provider
-  // just made goes to Deleted Items.
+  // moved there too. One that waits in the Outbox here is sent from where it waited before.
+  // False when the draft was thrown away meanwhile: then the one the provider just made goes to
+  // Deleted Items.
   draftCreated(accountId: number, messageId: number, remoteId: string, now = Date.now()): boolean {
     return this.transaction(() => {
       const drafts = this.sql(
@@ -1183,7 +1254,10 @@ export class MailStore {
       if (twin) this.addCounts(twin.folder_id as number, -1, 0);
       const row = this.sql(
         `UPDATE messages SET remote_id = ? WHERE id = ?
-         RETURNING folder_id, (SELECT remote_id FROM folders WHERE id = folder_id) AS folder_remote_id`,
+         RETURNING coalesce(
+           (SELECT send_folder_id FROM drafts WHERE message_id = messages.id
+             AND send_requested_at IS NOT NULL),
+           folder_id) AS folder_id`,
       ).get(remoteId, messageId);
       const draftsRemoteId = drafts?.remote_id as string | null | undefined;
       if (!draftsRemoteId) return row !== undefined;
@@ -1195,7 +1269,9 @@ export class MailStore {
         if (target) this.queue(accountId, 'move', remoteId, target, draftsRemoteId, now);
         return false;
       }
-      const here = row.folder_remote_id as string | null;
+      const here = this.sql('SELECT remote_id FROM folders WHERE id = ?').get(
+        row.folder_id as number,
+      )?.remote_id as string | null | undefined;
       if (row.folder_id !== drafts!.id && here) {
         this.queue(accountId, 'move', remoteId, here, draftsRemoteId, now);
       }
@@ -1221,6 +1297,7 @@ export class MailStore {
   // here. It is made again, so the text is not lost.
   draftGone(messageId: number): void {
     this.sql('UPDATE messages SET remote_id = NULL WHERE id = ?').run(messageId);
+    this.sql('UPDATE drafts SET send_attempted = 0 WHERE message_id = ?').run(messageId);
   }
 
   // The message a draft answers is gone at the provider. The draft is made as a message of its own.
@@ -1228,11 +1305,131 @@ export class MailStore {
     this.sql('UPDATE drafts SET source_remote_id = NULL WHERE message_id = ?').run(messageId);
   }
 
-  // Drafts with a version the provider does not have yet, by their ID there.
-  private unsavedDrafts(accountId: number): Set<string> {
+  // Moves a message here only, without a change for the provider. It takes the round of its new
+  // folder, so a round that runs there does not take it for gone.
+  private placeMessage(id: number, folder: Row): void {
+    this.sql('UPDATE messages SET folder_id = ?, sync_round = ? WHERE id = ?').run(
+      folder.id as number,
+      folder.sync_round as number,
+      id,
+    );
+  }
+
+  // The user sends the draft. It waits in the Outbox until the provider took it, also while
+  // offline. Returns the folders whose content changed, or null when there is no such draft.
+  requestSend(id: number, now = Date.now()): number[] | null {
+    return this.transaction(() => {
+      const row = this.sql(
+        `SELECT m.account_id, m.folder_id, m.is_read FROM drafts d
+         JOIN messages m ON m.id = d.message_id
+         WHERE d.message_id = ? AND d.send_requested_at IS NULL`,
+      ).get(id);
+      if (!row) return null;
+      const from = row.folder_id as number;
+      const folderIds = new Set(this.threadFolders(id));
+      this.sql(
+        `UPDATE drafts SET send_requested_at = ?, send_folder_id = ?, send_attempted = 0,
+           send_error = NULL, attempts = 0, next_attempt_at = 0 WHERE message_id = ?`,
+      ).run(now, from, id);
+      const outbox = this.sql(
+        "SELECT id, sync_round FROM folders WHERE account_id = ? AND role = 'outbox'",
+      ).get(row.account_id as number);
+      if (outbox && outbox.id !== from) {
+        this.placeMessage(id, outbox);
+        const unread = row.is_read ? 0 : 1;
+        this.addCounts(from, -1, -unread);
+        this.addCounts(outbox.id as number, 1, unread);
+        folderIds.add(outbox.id as number);
+      }
+      return [...folderIds];
+    });
+  }
+
+  // A request to send left for the provider. Until it is known how it ended, the message is not
+  // sent again.
+  sendAttempted(messageId: number): void {
+    this.sql('UPDATE drafts SET send_attempted = 1 WHERE message_id = ?').run(messageId);
+  }
+
+  // The provider sent the message. With immutable IDs, its copy in Sent Items keeps the ID, so
+  // the message goes there here as well. Returns the folders whose content changed.
+  draftSent(messageId: number, now = Date.now()): number[] {
+    return this.transaction(() => {
+      const row = this.sql(
+        `DELETE FROM drafts WHERE message_id = ? RETURNING
+           (SELECT account_id FROM messages WHERE id = message_id) AS account_id`,
+      ).get(messageId);
+      if (!row) return [];
+      this.sql('UPDATE messages SET is_draft = 0 WHERE id = ?').run(messageId);
+      const folderIds = new Set(this.threadFolders(messageId));
+      const sent = this.sql(
+        "SELECT id, sync_round FROM folders WHERE account_id = ? AND role = 'sent'",
+      ).get(row.account_id as number);
+      const message = this.sql('SELECT folder_id, is_read FROM messages WHERE id = ?').get(
+        messageId,
+      );
+      if (!message) return [...folderIds];
+      const from = message.folder_id as number;
+      const unread = message.is_read ? 0 : 1;
+      if (sent && sent.id !== from) {
+        this.placeMessage(messageId, sent);
+        this.sql('UPDATE messages SET received_at = ?, is_read = 1 WHERE id = ?').run(
+          now,
+          messageId,
+        );
+        this.addCounts(from, -1, -unread);
+        this.addCounts(sent.id as number, 1, 0);
+        folderIds.add(sent.id as number);
+      } else if (!sent) {
+        // Without a Sent Items folder here, the sync brings the copy once it is there.
+        this.sql('DELETE FROM messages WHERE id = ?').run(messageId);
+        this.addCounts(from, -1, -unread);
+      }
+      return [...folderIds];
+    });
+  }
+
+  // The provider refused to send the message. It goes back to where it waited before, as a
+  // draft again, with the reason for the user.
+  sendRefused(messageId: number, reason: string): number[] {
+    return this.transaction(() => {
+      const row = this.sql(
+        `UPDATE drafts SET send_requested_at = NULL, send_attempted = 0, send_error = ?,
+           attempts = 0, next_attempt_at = 0
+         WHERE message_id = ? AND send_requested_at IS NOT NULL
+         RETURNING send_folder_id, (SELECT account_id FROM messages WHERE id = message_id)
+           AS account_id`,
+      ).get(reason, messageId);
+      if (!row) return [];
+      const back =
+        (row.send_folder_id !== null &&
+          this.sql('SELECT id, sync_round FROM folders WHERE id = ?').get(
+            row.send_folder_id as number,
+          )) ||
+        this.sql("SELECT id, sync_round FROM folders WHERE account_id = ? AND role = 'drafts'").get(
+          row.account_id as number,
+        );
+      const folderIds = new Set(this.threadFolders(messageId));
+      const message = this.sql('SELECT folder_id, is_read FROM messages WHERE id = ?').get(
+        messageId,
+      );
+      if (back && message && back.id !== message.folder_id) {
+        this.placeMessage(messageId, back);
+        const unread = message.is_read ? 0 : 1;
+        this.addCounts(message.folder_id as number, -1, -unread);
+        this.addCounts(back.id as number, 1, unread);
+        folderIds.add(back.id as number);
+      }
+      return [...folderIds];
+    });
+  }
+
+  // Drafts with a version the provider does not have yet, or that wait to be sent, by their ID
+  // there.
+  private pendingDrafts(accountId: number): Set<string> {
     const rows = this.sql(
       `SELECT m.remote_id FROM drafts d JOIN messages m ON m.id = d.message_id
-       WHERE m.account_id = ? AND m.remote_id IS NOT NULL AND d.version > d.saved_version`,
+       WHERE m.account_id = ? AND m.remote_id IS NOT NULL AND ${DRAFT_DUE}`,
     ).all(accountId);
     return new Set(rows.map((row) => row.remote_id as string));
   }
@@ -1319,8 +1516,8 @@ export class MailStore {
     const result = this.sql(
       `INSERT INTO messages (account_id, folder_id, thread_id, subject, preview, from_name,
          from_address, to_recipients, cc_recipients, received_at, is_read, is_flagged, is_focused,
-         has_attachments, importance)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         has_attachments, importance, is_draft)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       message.accountId,
       message.folderId,
@@ -1337,6 +1534,7 @@ export class MailStore {
       message.isFocused ? 1 : 0,
       message.hasAttachments ? 1 : 0,
       IMPORTANCE.indexOf(message.importance),
+      message.isDraft ? 1 : 0,
     );
     return Number(result.lastInsertRowid);
   }
@@ -1466,14 +1664,15 @@ export class MailStore {
 
   // Removes what a round from the start did not meet: it is no longer in the folder.
   // A message moved here whose move the provider does not have yet is not gone, and neither is
-  // a draft whose latest version, or the draft itself, the provider does not have yet.
+  // a draft whose latest version, or the draft itself, the provider does not have yet, or one
+  // that waits in the Outbox here while the provider still has it in Drafts.
   finishFolderRound(folderId: number, round: number): number {
     const result = this.sql(
       `DELETE FROM messages WHERE folder_id = ? AND sync_round < ? AND remote_id IS NOT NULL
          AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.account_id = messages.account_id
            AND o.remote_id = messages.remote_id AND o.kind = 'move')
          AND NOT EXISTS (SELECT 1 FROM drafts d WHERE d.message_id = messages.id
-           AND d.version > d.saved_version)`,
+           AND ${DRAFT_DUE})`,
     ).run(folderId, round);
     return Number(result.changes);
   }
@@ -1497,9 +1696,9 @@ export class MailStore {
     );
     const insert = this.sql(
       `INSERT INTO messages (account_id, folder_id, thread_id, remote_id, subject, preview,
-         from_name, from_address, to_recipients, cc_recipients, received_at, is_read, is_flagged,
-         is_focused, has_attachments, importance, sync_round)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         from_name, from_address, to_recipients, cc_recipients, bcc_recipients, received_at,
+         is_read, is_flagged, is_focused, has_attachments, importance, is_draft, sync_round)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     // A field the provider left out arrives as NULL and keeps its stored value.
     const update = this.sql(
@@ -1507,12 +1706,16 @@ export class MailStore {
          thread_id = coalesce(?, thread_id), subject = coalesce(?, subject),
          preview = coalesce(?, preview), from_name = coalesce(?, from_name),
          from_address = coalesce(?, from_address), to_recipients = coalesce(?, to_recipients),
-         cc_recipients = coalesce(?, cc_recipients), received_at = coalesce(?, received_at),
-         is_read = coalesce(?, is_read), is_flagged = coalesce(?, is_flagged),
-         is_focused = coalesce(?, is_focused), has_attachments = coalesce(?, has_attachments),
-         importance = coalesce(?, importance)
+         cc_recipients = coalesce(?, cc_recipients), bcc_recipients = coalesce(?, bcc_recipients),
+         received_at = coalesce(?, received_at), is_read = coalesce(?, is_read),
+         is_flagged = coalesce(?, is_flagged), is_focused = coalesce(?, is_focused),
+         has_attachments = coalesce(?, has_attachments), importance = coalesce(?, importance),
+         is_draft = coalesce(?, is_draft)
        WHERE id = ?`,
     );
+    // A draft sent elsewhere is a draft no more. One with changes for the provider is not met
+    // here: reports about it are left alone.
+    const sentElsewhere = this.sql('DELETE FROM drafts WHERE message_id = ?');
     // A message that moved may already be stored in its new folder. Then it must stay.
     const remove = this.sql(
       'DELETE FROM messages WHERE account_id = ? AND remote_id = ? AND folder_id = ? RETURNING id',
@@ -1523,13 +1726,13 @@ export class MailStore {
     return this.transaction(() => {
       const changed = new Set<number>();
       const waiting = this.waitingChanges(accountId);
-      const unsaved = this.unsavedDrafts(accountId);
+      const pending = this.pendingDrafts(accountId);
       for (const { remoteId, fields: reported } of messages) {
         // What the provider reports before it has the changes made here must not undo them. A
         // message on its way to another folder is left alone, and so is a draft the user wrote
-        // more in since the last version the provider has.
+        // more in since the last version the provider has, or one that waits to be sent.
         const own = waiting.get(remoteId);
-        if (own?.move || unsaved.has(remoteId)) continue;
+        if (own?.move || pending.has(remoteId)) continue;
         const read = own?.read?.value;
         const flagged = own?.flag?.value;
         const fields = {
@@ -1557,14 +1760,17 @@ export class MailStore {
             fields.from?.address ?? null,
             json(fields.to),
             json(fields.cc),
+            json(fields.bcc),
             fields.receivedAt ?? null,
             flag(fields.isRead),
             flag(fields.isFlagged),
             flag(fields.isFocused),
             flag(fields.hasAttachments),
             importance,
+            flag(fields.isDraft),
             existing.id as number,
           );
+          if (fields.isDraft === false) sentElsewhere.run(existing.id as number);
           changed.add(existing.folder_id as number);
         } else {
           insert.run(
@@ -1578,12 +1784,14 @@ export class MailStore {
             fields.from?.address ?? '',
             json(fields.to) ?? '[]',
             json(fields.cc) ?? '[]',
+            json(fields.bcc) ?? '[]',
             fields.receivedAt ?? 0,
             flag(fields.isRead) ?? 1,
             flag(fields.isFlagged) ?? 0,
             flag(fields.isFocused) ?? 1,
             flag(fields.hasAttachments) ?? 0,
             importance ?? 1,
+            flag(fields.isDraft) ?? 0,
             round,
           );
         }
@@ -1591,7 +1799,7 @@ export class MailStore {
       }
       for (const remoteId of removedIds) {
         // A draft gone there while the user writes here is made again with the next save.
-        if (unsaved.has(remoteId)) continue;
+        if (pending.has(remoteId)) continue;
         if (remove.get(accountId, remoteId, folderId)) changed.add(folderId);
       }
       return [...changed];

@@ -250,6 +250,7 @@ export class DemoSeeder {
       isFocused,
       hasAttachments: random.chance(0.14),
       importance: random.chance(0.03) ? 'high' : random.chance(0.01) ? 'low' : 'normal',
+      isDraft: task.role === 'drafts',
     };
   }
 }

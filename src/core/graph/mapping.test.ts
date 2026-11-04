@@ -11,12 +11,14 @@ describe('toRemoteMessage', () => {
       from: { emailAddress: { name: 'Ann', address: 'ann@x.example' } },
       toRecipients: [{ emailAddress: { name: 'Bob', address: 'bob@x.example' } }],
       ccRecipients: [],
+      bccRecipients: [{ emailAddress: { name: 'Cy', address: 'cy@x.example' } }],
       receivedDateTime: '2026-11-27T21:26:20Z',
       isRead: false,
       flag: { flagStatus: 'flagged' },
       importance: 'high',
       hasAttachments: true,
       inferenceClassification: 'other',
+      isDraft: true,
     });
     expect(result).toEqual({
       remoteId: 'm1',
@@ -27,12 +29,14 @@ describe('toRemoteMessage', () => {
         from: { name: 'Ann', address: 'ann@x.example' },
         to: [{ name: 'Bob', address: 'bob@x.example' }],
         cc: [],
+        bcc: [{ name: 'Cy', address: 'cy@x.example' }],
         receivedAt: Date.UTC(2026, 10, 27, 21, 26, 20),
         isRead: false,
         isFlagged: true,
         isFocused: false,
         hasAttachments: true,
         importance: 'high',
+        isDraft: true,
       },
     });
   });

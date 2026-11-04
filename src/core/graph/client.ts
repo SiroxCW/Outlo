@@ -70,9 +70,9 @@ export class GraphClient {
   // The path is relative to the v1.0 root, or a complete address from an earlier answer.
   async request<Result>(path: string, request: GraphRequest = {}): Promise<Result> {
     const response = await this.limited(() => this.send(path, request, REQUEST_TIMEOUT));
-    // Some changes are answered without content.
-    if (response.status === 204) return undefined as Result;
-    return (await response.json()) as Result;
+    // Some requests are answered without content, like a change (204) or a message to send (202).
+    const text = await response.text();
+    return (text === '' ? undefined : JSON.parse(text)) as Result;
   }
 
   // For file contents: the answer is handed out as it is, so it can be read piece by piece.
@@ -143,7 +143,12 @@ export class GraphClient {
         await this.options.getToken(true);
         continue;
       }
-      const temporary = [429, 503, 504].includes(response.status);
+      // A gateway time-out may come after the server did the work. A POST is not repeated then:
+      // it could make or send something twice.
+      const temporary =
+        response.status === 429 ||
+        response.status === 503 ||
+        (response.status === 504 && request.method !== 'POST');
       if (temporary && attempt < MAX_ATTEMPTS - 1) {
         const wait = retryAfter(response, attempt);
         log.warn('Microsoft Graph asked to wait', {

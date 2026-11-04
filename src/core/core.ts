@@ -17,6 +17,7 @@ import {
   type MoveRole,
   type SortField,
 } from '@shared/api';
+import { isValidAddress } from '@shared/addresses';
 import { createLog } from '@shared/log';
 import { createClient, createServer, type Endpoint } from '@shared/rpc';
 import { openDatabase } from './db/database';
@@ -242,7 +243,14 @@ export function createCore(options: CoreOptions) {
         return created?.id ?? null;
       },
 
-      'drafts.get': (params) => store.getDraft(check.id(check.record(params, 'params').id, 'id')),
+      'drafts.open': async (params) => {
+        const id = check.id(check.record(params, 'params').id, 'id');
+        // A draft written elsewhere opens from its text, which may have to be fetched first.
+        if (store.getBodyContent(id) === null && getMessage(id)?.body === null) {
+          await engine?.loadBody(id);
+        }
+        return store.openDraft(id);
+      },
 
       'drafts.save': (params) => {
         const input = check.record(params, 'params');
@@ -268,6 +276,31 @@ export function createCore(options: CoreOptions) {
         announce(folderIds, true);
         engine?.sendChanges();
         return undefined;
+      },
+
+      'drafts.send': (params) => {
+        const input = check.record(params, 'params');
+        const id = check.id(input.id, 'id');
+        const content = draftContent(input.content);
+        // What the editor had is kept in any case.
+        const saved = store.saveDraft(id, content);
+        announce(saved, false);
+        const everyone = [...content.to, ...content.cc, ...content.bcc];
+        if (everyone.length === 0) return { status: 'refused', reason: 'noRecipients' } as const;
+        if (everyone.some((entry) => !isValidAddress(entry.address))) {
+          return { status: 'refused', reason: 'invalidAddress' } as const;
+        }
+        const accountId = store.getDraft(id)?.accountId;
+        const requested = store.requestSend(id);
+        if (!requested || accountId === undefined) {
+          return { status: 'refused', reason: 'gone' } as const;
+        }
+        // The demo has no provider and sends nothing: its mail counts as sent at once.
+        const demo = store.getAccount(accountId)?.provider === 'demo';
+        const sent = demo ? store.draftSent(id) : [];
+        announce([...new Set([...requested, ...sent])], true);
+        engine?.sendChanges();
+        return { status: 'sending' } as const;
       },
 
       'sync.status': () => engine?.status() ?? [],

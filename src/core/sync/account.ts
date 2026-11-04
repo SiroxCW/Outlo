@@ -212,6 +212,10 @@ export class AccountSync {
     // Then the drafts, one version after the other while the user writes.
     const saved = await sendDrafts(client, store, accountId, now);
     if (saved) {
+      if (saved.changedFolderIds.length > 0) {
+        events.messagesChanged(saved.changedFolderIds);
+        events.foldersChanged();
+      }
       if (saved.error) throw saved.error;
       return 0;
     }

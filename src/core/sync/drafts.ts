@@ -39,6 +39,13 @@ function toGraph(draft: DraftToSend) {
 }
 
 const isGone = (error: unknown) => error instanceof GraphError && error.status === 404;
+// The provider will not send the message as it is, like with a recipient it does not accept.
+// Trying again would not change that. Waiting, time-outs and server trouble may pass.
+const isRefusal = (error: unknown): error is GraphError =>
+  error instanceof GraphError &&
+  error.status >= 400 &&
+  error.status < 500 &&
+  ![401, 404, 408, 429].includes(error.status);
 
 // Brings one draft to the provider: makes it there if it is not there yet, then sets what the
 // user wrote.
@@ -94,6 +101,64 @@ async function saveThere(client: GraphClient, store: MailStore, draft: DraftToSe
   store.draftSaved(messageId, current.version);
 }
 
+// Whether a message the app asked to send, without hearing back, was sent. With immutable IDs
+// the sent copy keeps the ID of the draft and is a draft no more. One that is gone altogether
+// was sent and then deleted, more likely than deleted before it went: a second copy must not go.
+async function wasSent(client: GraphClient, remoteId: string): Promise<boolean> {
+  try {
+    const found = await client.request<{ isDraft?: boolean }>(
+      `/me/messages/${encodeURIComponent(remoteId)}?$select=isDraft`,
+    );
+    return found.isDraft === false;
+  } catch (error) {
+    if (isGone(error)) return true;
+    throw error;
+  }
+}
+
+// Sends a draft the user sent here: first the provider gets the latest version, then the
+// request to send it. A draft is sent at most once. Returns the folders whose content changed.
+async function sendThere(
+  client: GraphClient,
+  store: MailStore,
+  draft: DraftToSend,
+): Promise<number[]> {
+  const { accountId, messageId } = draft;
+  if (draft.sendAttempted && draft.remoteId !== null && (await wasSent(client, draft.remoteId))) {
+    log.info('A message was sent before the answer was lost', { account: accountId });
+    return store.draftSent(messageId);
+  }
+  if (draft.remoteId === null || draft.version > draft.savedVersion) {
+    await saveThere(client, store, draft);
+  }
+  // Made again, written in or stopped meanwhile: the next round goes on with it.
+  const current = store.getDraftToSend(messageId);
+  if (!current?.sending || current.remoteId === null || current.version > current.savedVersion) {
+    return [];
+  }
+  store.sendAttempted(messageId);
+  try {
+    await client.request(`/me/messages/${encodeURIComponent(current.remoteId)}/send`, {
+      method: 'POST',
+    });
+  } catch (error) {
+    if (isGone(error)) {
+      log.info('A draft to send is gone at the provider and is made again', {
+        account: accountId,
+      });
+      store.draftGone(messageId);
+      return [];
+    }
+    if (isRefusal(error)) {
+      log.warn('The provider refused to send a message', { account: accountId }, error);
+      return store.sendRefused(messageId, error.message);
+    }
+    throw error;
+  }
+  log.info('Sent a message', { account: accountId, kind: draft.kind });
+  return store.draftSent(messageId);
+}
+
 // Saves the drafts that are due at the provider, up to one round. Null when none is due.
 // The text stays here whatever the provider answers: a draft is never undone like a change, it
 // is tried again later.
@@ -105,12 +170,17 @@ export async function sendDrafts(
 ): Promise<SendResult | null> {
   const due = store.listDueDrafts(accountId, now, ROUND_SIZE);
   if (due.length === 0) return null;
+  const changed = new Set<number>();
   for (const draft of due) {
     try {
-      await saveThere(client, store, draft);
+      if (draft.sending) {
+        for (const folderId of await sendThere(client, store, draft)) changed.add(folderId);
+      } else {
+        await saveThere(client, store, draft);
+      }
     } catch (error) {
       if (error instanceof OfflineError || error instanceof SignInNeededError) {
-        return { changedFolderIds: [], error };
+        return { changedFolderIds: [...changed], error };
       }
       const wait = Math.min(15 * SECOND * 2 ** draft.attempts, 10 * MINUTE);
       store.delayDraft(draft.messageId, now + wait);
@@ -121,5 +191,5 @@ export async function sendDrafts(
       );
     }
   }
-  return { changedFolderIds: [] };
+  return { changedFolderIds: [...changed] };
 }

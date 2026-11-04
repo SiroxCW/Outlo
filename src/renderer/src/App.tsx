@@ -219,8 +219,8 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
   const reading = {
     showFrom: mailAccounts.length > 1,
     onRespond: respond,
-    // After a draft was thrown away, the message it answered is shown again.
-    onDiscarded: (sourceId: number | null) =>
+    // After a draft was sent or thrown away, the message it answered is shown again.
+    onClosed: (sourceId: number | null) =>
       setSelection(sourceId === null ? undefined : { id: sourceId, child: false }),
   };
 

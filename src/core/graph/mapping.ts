@@ -25,6 +25,7 @@ export interface GraphMessage {
   sender?: GraphRecipient | null;
   toRecipients?: GraphRecipient[];
   ccRecipients?: GraphRecipient[];
+  bccRecipients?: GraphRecipient[];
   receivedDateTime?: string | null;
   sentDateTime?: string | null;
   isRead?: boolean;
@@ -32,6 +33,7 @@ export interface GraphMessage {
   importance?: string;
   hasAttachments?: boolean;
   inferenceClassification?: string;
+  isDraft?: boolean;
   '@removed'?: unknown;
 }
 
@@ -49,6 +51,7 @@ export const MESSAGE_FIELDS = [
   'sender',
   'toRecipients',
   'ccRecipients',
+  'bccRecipients',
   'receivedDateTime',
   'sentDateTime',
   'isRead',
@@ -56,6 +59,7 @@ export const MESSAGE_FIELDS = [
   'importance',
   'hasAttachments',
   'inferenceClassification',
+  'isDraft',
 ].join(',');
 
 export const FOLDER_FIELDS =
@@ -69,12 +73,15 @@ export interface MessageFields {
   from: Address;
   to: Address[];
   cc: Address[];
+  // Only drafts and sent messages have it.
+  bcc: Address[];
   receivedAt: number;
   isRead: boolean;
   isFlagged: boolean;
   isFocused: boolean;
   hasAttachments: boolean;
   importance: Importance;
+  isDraft: boolean;
 }
 
 export interface RemoteMessage {
@@ -101,6 +108,7 @@ export function toRemoteMessage(message: GraphMessage): RemoteMessage {
   if (message.from || message.sender) fields.from = toAddress(message.from ?? message.sender);
   if (message.toRecipients) fields.to = message.toRecipients.map(toAddress);
   if (message.ccRecipients) fields.cc = message.ccRecipients.map(toAddress);
+  if (message.bccRecipients) fields.bcc = message.bccRecipients.map(toAddress);
   const time = Date.parse(message.receivedDateTime ?? message.sentDateTime ?? '');
   if (Number.isFinite(time)) fields.receivedAt = time;
   if (message.isRead !== undefined) fields.isRead = message.isRead;
@@ -113,5 +121,6 @@ export function toRemoteMessage(message: GraphMessage): RemoteMessage {
     const importance = message.importance.toLowerCase();
     fields.importance = importance === 'high' || importance === 'low' ? importance : 'normal';
   }
+  if (message.isDraft !== undefined) fields.isDraft = message.isDraft;
   return { remoteId: message.id, fields };
 }

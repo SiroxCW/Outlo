@@ -1,6 +1,14 @@
 import {
   Button,
+  Dialog,
+  DialogActions,
+  DialogBody,
+  DialogContent,
+  DialogSurface,
+  DialogTitle,
   makeStyles,
+  MessageBar,
+  MessageBarBody,
   mergeClasses,
   Spinner,
   ToggleButton,
@@ -20,8 +28,9 @@ import {
 import { EditorContent, useEditor, useEditorState, type Editor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
-import type { Draft, DraftContent, InlineImage } from '@shared/api';
+import type { Draft, DraftContent, InlineImage, SendRefusal } from '@shared/api';
 import { t } from '../i18n';
+import { isValidAddress } from './addresses';
 import { darkTheme, lightTheme } from '../theme';
 import { MessageBody } from './MessageBody';
 import { RecipientField } from './RecipientField';
@@ -58,6 +67,7 @@ const useStyles = makeStyles({
     fontSize: tokens.fontSizeBase200,
   },
   error: { color: tokens.colorPaletteRedForeground1 },
+  notice: { flexShrink: 0, margin: '0 24px 8px' },
   fields: { flexShrink: 0, padding: '0 24px' },
   from: {
     display: 'flex',
@@ -136,19 +146,28 @@ interface ComposeProps {
   dark: boolean;
   // Set when the user has more than one account, so it is clear which one writes.
   showFrom: boolean;
-  // The draft was thrown away. Its source is the message it answered, if that is stored.
-  onDiscarded(sourceId: number | null): void;
+  // The draft was sent or thrown away. Its source is the message it answered, if that is stored.
+  onClosed(sourceId: number | null): void;
 }
 
+const refusal = (reason: SendRefusal) =>
+  ({
+    noRecipients: t('compose.noRecipients'),
+    invalidAddress: t('compose.invalidRecipients'),
+    gone: t('compose.gone'),
+  })[reason];
+
 // A draft in the editor, as in the reading pane of Outlook.
-export function Compose({ id, size, dark, showFrom, onDiscarded }: ComposeProps) {
+export function Compose({ id, size, dark, showFrom, onClosed }: ComposeProps) {
   const styles = useStyles();
-  const [loaded, setLoaded] = useState<{ id: number; draft: Draft | null }>();
+  // Failed: a draft written elsewhere whose text could not be fetched.
+  const [loaded, setLoaded] = useState<{ id: number; draft: Draft | null | 'failed' }>();
   useEffect(() => {
     let current = true;
-    void window.outlo.request('drafts.get', { id }).then((draft) => {
-      if (current) setLoaded({ id, draft });
-    });
+    void window.outlo.request('drafts.open', { id }).then(
+      (draft) => current && setLoaded({ id, draft }),
+      () => current && setLoaded({ id, draft: 'failed' }),
+    );
     return () => {
       current = false;
     };
@@ -162,8 +181,9 @@ export function Compose({ id, size, dark, showFrom, onDiscarded }: ComposeProps)
       </div>
     );
   }
-  if (!loaded.draft) {
-    return <div className={mergeClasses(card, styles.gone)}>{t('compose.gone')}</div>;
+  if (!loaded.draft || loaded.draft === 'failed') {
+    const text = loaded.draft ? t('compose.unavailable') : t('compose.gone');
+    return <div className={mergeClasses(card, styles.gone)}>{text}</div>;
   }
   return (
     <DraftEditor
@@ -172,7 +192,7 @@ export function Compose({ id, size, dark, showFrom, onDiscarded }: ComposeProps)
       size={size}
       dark={dark}
       showFrom={showFrom}
-      onDiscarded={onDiscarded}
+      onClosed={onClosed}
     />
   );
 }
@@ -183,7 +203,7 @@ interface DraftEditorProps extends Omit<ComposeProps, 'id'> {
   draft: Draft;
 }
 
-function DraftEditor({ draft, size, dark, showFrom, onDiscarded }: DraftEditorProps) {
+function DraftEditor({ draft, size, dark, showFrom, onClosed }: DraftEditorProps) {
   const styles = useStyles();
   const [values, setValues] = useState<Fields>(() => ({
     to: draft.to,
@@ -196,12 +216,19 @@ function DraftEditor({ draft, size, dark, showFrom, onDiscarded }: DraftEditorPr
   // A forward shows the message it forwards. An answer hides the earlier messages, as Outlook.
   const [showQuote, setShowQuote] = useState(draft.kind === 'forward');
   const [saved, setSaved] = useState<{ at: number } | 'failed'>();
+  // What keeps the draft from being sent. The provider's reason stays until the user acts.
+  const [notice, setNotice] = useState(() =>
+    draft.sendError ? `${t('compose.notSent')} ${draft.sendError}` : undefined,
+  );
+  const [sending, setSending] = useState(false);
+  const [askSubject, setAskSubject] = useState(false);
 
   // What the user wrote, also in refs, so the timers and the closing see the latest.
   const fields = useRef(values);
   const text = useRef(draft.text);
   const dirty = useRef(false);
-  const discarded = useRef(false);
+  // Sent or thrown away: nothing more is saved.
+  const closed = useRef(false);
   const timer = useRef<number>(undefined);
   const firstChange = useRef<number>(undefined);
   const queue = useRef<Promise<void>>(Promise.resolve());
@@ -212,7 +239,7 @@ function DraftEditor({ draft, size, dark, showFrom, onDiscarded }: DraftEditorPr
     window.clearTimeout(timer.current);
     timer.current = undefined;
     firstChange.current = undefined;
-    if (!dirty.current || discarded.current) return;
+    if (!dirty.current || closed.current) return;
     dirty.current = false;
     const next = content();
     // One save after the other, so an older one never arrives last.
@@ -261,7 +288,7 @@ function DraftEditor({ draft, size, dark, showFrom, onDiscarded }: DraftEditorPr
     if (dirty.current) changed();
     return () => {
       window.clearTimeout(timer.current);
-      if (discarded.current) return;
+      if (closed.current) return;
       closeLater(draft.id, dirty.current ? content() : undefined);
     };
     // Runs once per draft. The refs hold what changes.
@@ -271,15 +298,46 @@ function DraftEditor({ draft, size, dark, showFrom, onDiscarded }: DraftEditorPr
   const setField = <Key extends keyof Fields>(key: Key, value: Fields[Key]) => {
     fields.current = { ...fields.current, [key]: value };
     setValues(fields.current);
+    setNotice(undefined);
     changed();
   };
 
   const discard = async () => {
-    discarded.current = true;
+    closed.current = true;
     window.clearTimeout(timer.current);
     await queue.current;
     await window.outlo.request('drafts.discard', { id: draft.id });
-    onDiscarded(draft.sourceId);
+    onClosed(draft.sourceId);
+  };
+
+  // As Outlook, it asks before a message without a subject goes. The core checks the
+  // recipients again and keeps what the editor has in any case.
+  const send = async (withoutSubject = false) => {
+    const next = content();
+    const everyone = [...next.to, ...next.cc, ...next.bcc];
+    if (everyone.length === 0) return setNotice(refusal('noRecipients'));
+    if (everyone.some((entry) => !isValidAddress(entry.address))) {
+      return setNotice(refusal('invalidAddress'));
+    }
+    if (!withoutSubject && next.subject.trim() === '') return setAskSubject(true);
+    setNotice(undefined);
+    setSending(true);
+    closed.current = true;
+    window.clearTimeout(timer.current);
+    dirty.current = false;
+    await queue.current;
+    const result = await window.outlo
+      .request('drafts.send', { id: draft.id, content: next })
+      .catch(() => undefined);
+    if (result?.status === 'sending') {
+      onClosed(draft.sourceId);
+      return;
+    }
+    // Still a draft, which the editor goes on saving.
+    closed.current = false;
+    if (!result) dirty.current = true;
+    setSending(false);
+    setNotice(result ? refusal(result.reason) : t('compose.notSent'));
   };
 
   const time = (at: number) =>
@@ -289,7 +347,7 @@ function DraftEditor({ draft, size, dark, showFrom, onDiscarded }: DraftEditorPr
       <EditorContent editor={editor} className={styles.editor} />
       {draft.quote &&
         (showQuote ? (
-          <Quote html={draft.quote} sourceId={draft.sourceId} dark={dark} />
+          <Quote html={draft.quote} imagesOf={draft.sourceId ?? draft.id} dark={dark} />
         ) : (
           <Tooltip content={t('compose.showHistory')} relationship="label">
             <Button
@@ -306,11 +364,14 @@ function DraftEditor({ draft, size, dark, showFrom, onDiscarded }: DraftEditorPr
   return (
     <div className={mergeClasses(styles.card, size === 'fill' ? styles.fill : styles.fit)}>
       <div className={styles.actions}>
-        <Tooltip content={t('compose.sendLater')} relationship="description">
-          <Button appearance="primary" icon={<SendRegular />} disabledFocusable>
-            {t('compose.send')}
-          </Button>
-        </Tooltip>
+        <Button
+          appearance="primary"
+          icon={<SendRegular />}
+          disabled={sending}
+          onClick={() => void send()}
+        >
+          {sending ? t('compose.sending') : t('compose.send')}
+        </Button>
         <Button appearance="subtle" icon={<DeleteRegular />} onClick={() => void discard()}>
           {t('compose.discard')}
         </Button>
@@ -322,6 +383,11 @@ function DraftEditor({ draft, size, dark, showFrom, onDiscarded }: DraftEditorPr
               : ''}
         </span>
       </div>
+      {notice && (
+        <MessageBar className={styles.notice} intent="error">
+          <MessageBarBody>{notice}</MessageBarBody>
+        </MessageBar>
+      )}
       <div className={styles.fields}>
         {showFrom && (
           <div className={styles.from}>
@@ -384,6 +450,28 @@ function DraftEditor({ draft, size, dark, showFrom, onDiscarded }: DraftEditorPr
       ) : (
         <div className={styles.body}>{body}</div>
       )}
+      {askSubject && (
+        <Dialog open onOpenChange={(_event, data) => !data.open && setAskSubject(false)}>
+          <DialogSurface>
+            <DialogBody>
+              <DialogTitle>{t('compose.noSubjectTitle')}</DialogTitle>
+              <DialogContent>{t('compose.noSubjectText')}</DialogContent>
+              <DialogActions>
+                <Button
+                  appearance="primary"
+                  onClick={() => {
+                    setAskSubject(false);
+                    void send(true);
+                  }}
+                >
+                  {t('compose.sendAnyway')}
+                </Button>
+                <Button onClick={() => setAskSubject(false)}>{t('compose.dontSend')}</Button>
+              </DialogActions>
+            </DialogBody>
+          </DialogSurface>
+        </Dialog>
+      )}
     </div>
   );
 }
@@ -436,16 +524,16 @@ function FormatBar({ editor }: { editor: Editor }) {
 }
 
 // The earlier message below an answer or forward. It comes from mail, so it is shown like
-// mail: cleaned, in a frame that can run nothing. Its pictures belong to the message it quotes.
-function Quote({ html, sourceId, dark }: { html: string; sourceId: number | null; dark: boolean }) {
+// mail: cleaned, in a frame that can run nothing. Its pictures belong to the message it quotes,
+// or, in a draft written elsewhere, to the draft itself.
+function Quote({ html, imagesOf, dark }: { html: string; imagesOf: number; dark: boolean }) {
   const styles = useStyles();
   const [inlineImages, setInlineImages] = useState<InlineImage[]>([]);
   useEffect(() => {
-    if (sourceId === null) return;
     void window.outlo
-      .request('messages.get', { id: sourceId })
+      .request('messages.get', { id: imagesOf })
       .then((message) => message && setInlineImages(message.inlineImages));
-  }, [sourceId]);
+  }, [imagesOf]);
   const theme = dark ? darkTheme : lightTheme;
   const prepared = useMemo(
     () =>

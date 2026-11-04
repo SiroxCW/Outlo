@@ -224,8 +224,9 @@ export function FolderPane(props: FolderPaneProps) {
   };
 
   const folderRow = (folder: Folder, depth: number, label = folder.name, key = `f${folder.id}`) => {
-    // Drafts and junk show how many messages they hold, the others how many are unread.
-    const showsTotal = folder.role === 'drafts' || folder.role === 'junk';
+    // Drafts, junk and the Outbox show how many messages they hold, the others how many are
+    // unread.
+    const showsTotal = ['drafts', 'junk', 'outbox'].includes(folder.role ?? '');
     const count = showsTotal ? folder.totalCount : folder.unreadCount;
     return (
       <button

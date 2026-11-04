@@ -154,7 +154,7 @@ export function ConversationPane({
                     size={several ? 'fit' : 'fill'}
                     dark={dark}
                     showFrom={actions.showFrom}
-                    onDiscarded={actions.onDiscarded}
+                    onClosed={actions.onClosed}
                   />
                 </div>
               );

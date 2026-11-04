@@ -1149,7 +1149,9 @@ describe('drafts written here', () => {
     store.discardDraft(never);
     expect(subjects('Entwürfe')).toEqual([]);
     expect(subjects('Gelöschte Elemente')).toEqual(['Kept']);
-    expect(store.getMessage(kept)!.isDraft).toBe(false);
+    // As in Outlook, it stays a draft there, and opens with what it had.
+    expect(store.getMessage(kept)!.isDraft).toBe(true);
+    expect(store.openDraft(kept)!.text).toContain('Kept');
 
     graph.offline = false;
     now += MINUTE;
@@ -1211,5 +1213,374 @@ describe('drafts written here', () => {
     now += 30_000;
     await settle(sync);
     expect(graph.body(remoteIdOf(id)!)!.content).toContain('Stubborn');
+  });
+});
+
+describe('sending', () => {
+  const anna = { name: 'Anna Berg', address: 'anna@remote.example' };
+  const content = (text: string) => ({ to: [anna], cc: [], bcc: [], subject: 'Plans', text });
+  const sends = () => graph.requests.filter((request) => request.endsWith('/send'));
+  const remoteIdOf = (id: number) => store.getRemoteMessage(id)?.remoteId;
+  const listed = (name: string) =>
+    store.listMessages(folder(name).id, 'all', 0, 50).messages.map(({ id, isDraft }) => ({
+      id,
+      isDraft,
+    }));
+  const answer = (status: number, message = 'No') =>
+    new Response(JSON.stringify({ error: { code: 'Test', message } }), { status });
+
+  beforeEach(() => {
+    graph.addFolder('Gelöschte Elemente', { wellKnown: 'deleteditems' });
+    graph.addFolder('Postausgang', { wellKnown: 'outbox' });
+  });
+
+  it('saves the latest version, sends it once and finds it in Sent Items under the same ID', async () => {
+    const sync = createSync();
+    await settle(sync);
+    const { id } = store.createDraft({ kind: 'new', accountId })!;
+    store.saveDraft(id, content('<p>First</p>'));
+    await settle(sync);
+    const remoteId = remoteIdOf(id)!;
+
+    store.saveDraft(id, content('<p>Last words</p>'));
+    store.requestSend(id);
+    // It waits in the Outbox, and is no draft to edit any more.
+    expect(listed('Postausgang')).toEqual([{ id, isDraft: false }]);
+    expect(listed('Entwürfe')).toEqual([]);
+    events = [];
+    await settle(sync);
+    expect(graph.sent).toEqual([remoteId]);
+    expect(graph.body(remoteId)!.content).toContain('Last words');
+    expect(graph.find(remoteId)).toMatchObject({ isDraft: false });
+    expect(listed('Gesendete Elemente')).toEqual([{ id, isDraft: false }]);
+    expect(listed('Postausgang')).toEqual([]);
+    expect(store.getDraft(id)).toBeNull();
+    expect(events).toContain(
+      `messages:${[folder('Postausgang').id, folder('Gesendete Elemente').id].join(',')}`,
+    );
+
+    // The next checks find the sent copy as the same message.
+    now += 6 * MINUTE;
+    await settle(sync);
+    expect(listed('Gesendete Elemente')).toEqual([{ id, isDraft: false }]);
+    expect(listed('Entwürfe')).toEqual([]);
+    expect(store.hasDraftsToSend(accountId)).toBe(false);
+  });
+
+  it('sends a new message the provider did not have yet from Drafts, and moves nothing', async () => {
+    const sync = createSync();
+    await settle(sync);
+    const { id } = store.createDraft({ kind: 'new', accountId })!;
+    store.saveDraft(id, content('<p>Quick</p>'));
+    store.requestSend(id);
+    const mark = graph.requests.length;
+    await settle(sync);
+    const remoteId = remoteIdOf(id)!;
+    expect(graph.requests.slice(mark).filter((request) => !request.startsWith('GET'))).toEqual([
+      'POST /me/messages',
+      `POST /me/messages/${remoteId}/send`,
+    ]);
+    // Later checks of all folders leave it in Sent Items, there and here.
+    now += 6 * MINUTE;
+    await settle(sync);
+    expect(graph.find(remoteId)).toMatchObject({ isDraft: false });
+    expect(listed('Gesendete Elemente')).toEqual([{ id, isDraft: false }]);
+    expect(listed('Postausgang')).toEqual([]);
+  });
+
+  it('keeps a message in the Outbox while offline, and sends a reply nobody wrote in', async () => {
+    const source = graph.addMessage(inbox, { subject: 'Lunch?', from: { emailAddress: anna } });
+    const sync = createSync();
+    await settle(sync);
+    const [sourceMessage] = store.listMessages(folder('Posteingang').id, 'all', 0, 10).messages;
+    const { id } = store.createDraft({ kind: 'reply', messageId: sourceMessage!.id })!;
+    store.requestSend(id);
+    // Neither closing the editor nor a new start takes it for an untouched draft.
+    store.closeDraft(id);
+    store.removeUntouchedDrafts();
+
+    graph.offline = true;
+    await sync.stepSafely();
+    expect(sync.status().state).toBe('offline');
+    expect(listed('Postausgang')).toEqual([{ id, isDraft: false }]);
+
+    graph.offline = false;
+    const mark = graph.requests.length;
+    await settle(sync);
+    const remoteId = remoteIdOf(id)!;
+    expect(graph.requests.slice(mark).filter((request) => !request.startsWith('GET'))).toEqual([
+      `POST /me/messages/${source}/createReply`,
+      `PATCH /me/messages/${remoteId}`,
+      `POST /me/messages/${remoteId}/send`,
+    ]);
+    expect(graph.sent).toEqual([remoteId]);
+    expect(graph.find(remoteId)).toMatchObject({ subject: 'RE: Lunch?' });
+    expect(listed('Gesendete Elemente')).toEqual([{ id, isDraft: false }]);
+  });
+
+  it('does not send twice when the answer to a request to send was lost', async () => {
+    const fetch = graph.fetch;
+    let lose = true;
+    // The provider sends it, but the answer never arrives.
+    (graph as { fetch: typeof fetch }).fetch = async (address, init) => {
+      const response = await fetch(address, init);
+      if (lose && address.endsWith('/send')) {
+        lose = false;
+        throw new TypeError('fetch failed');
+      }
+      return response;
+    };
+    const sync = createSync();
+    await settle(sync);
+    const { id } = store.createDraft({ kind: 'new', accountId })!;
+    store.saveDraft(id, content('<p>Once</p>'));
+    store.requestSend(id);
+    await sync.stepSafely();
+    await sync.stepSafely();
+    expect(sync.status().state).toBe('offline');
+    expect(graph.sent).toHaveLength(1);
+
+    await settle(sync);
+    expect(graph.sent).toHaveLength(1);
+    expect(sends()).toHaveLength(1);
+    expect(listed('Gesendete Elemente')).toEqual([{ id, isDraft: false }]);
+  });
+
+  it('sends again after a time-out that did not send, and after server trouble', async () => {
+    let failures = [504, 500];
+    graph.intercept = (url, method) => {
+      if (method !== 'POST' || !url.pathname.endsWith('/send') || failures.length === 0) return;
+      const [status, ...rest] = failures;
+      failures = rest;
+      return answer(status!);
+    };
+    const sync = createSync();
+    await settle(sync);
+    const { id } = store.createDraft({ kind: 'new', accountId })!;
+    store.saveDraft(id, content('<p>Persistent</p>'));
+    store.requestSend(id);
+    await settle(sync);
+    // A POST is not repeated after a gateway time-out: it waits for its turn instead.
+    expect(sends()).toHaveLength(1);
+    expect(listed('Postausgang')).toEqual([{ id, isDraft: false }]);
+
+    now += 15_000;
+    await settle(sync);
+    expect(sends()).toHaveLength(2);
+    now += 30_000;
+    await settle(sync);
+    expect(graph.sent).toHaveLength(1);
+    expect(listed('Gesendete Elemente')).toEqual([{ id, isDraft: false }]);
+  });
+
+  it('brings a refused message back to Drafts with the reason, and sends it once fixed', async () => {
+    graph.intercept = (url, method) =>
+      method === 'POST' && url.pathname.endsWith('/send')
+        ? answer(400, 'The recipient is not valid')
+        : undefined;
+    const sync = createSync();
+    await settle(sync);
+    const { id } = store.createDraft({ kind: 'new', accountId })!;
+    store.saveDraft(id, content('<p>Hello</p>'));
+    store.requestSend(id);
+    await settle(sync);
+    expect(graph.sent).toEqual([]);
+    expect(listed('Entwürfe')).toEqual([{ id, isDraft: true }]);
+    expect(store.getDraft(id)!.sendError).toBe('The recipient is not valid');
+    expect(store.hasDraftsToSend(accountId)).toBe(false);
+
+    graph.intercept = undefined;
+    store.requestSend(id);
+    expect(store.getDraft(id)!.sendError).toBeNull();
+    await settle(sync);
+    expect(graph.sent).toHaveLength(1);
+    expect(listed('Gesendete Elemente')).toEqual([{ id, isDraft: false }]);
+  });
+
+  it('does not let a check of Drafts pull a message out of the Outbox while it waits', async () => {
+    graph.intercept = (url, method) =>
+      method === 'POST' && url.pathname.endsWith('/send') ? answer(500) : undefined;
+    const sync = createSync();
+    await settle(sync);
+    const { id } = store.createDraft({ kind: 'new', accountId })!;
+    store.saveDraft(id, content('<p>Waiting</p>'));
+    store.requestSend(id);
+    await settle(sync);
+    now += 6 * MINUTE;
+    await settle(sync);
+    expect(graph.requests.some((request) => request.includes(`${drafts}/messages/delta`))).toBe(
+      true,
+    );
+    expect(listed('Postausgang')).toEqual([{ id, isDraft: false }]);
+    expect(listed('Entwürfe')).toEqual([]);
+
+    // Nor a round from the start, which finds it in Drafts there and not in the Outbox.
+    graph.expireSyncState();
+    now += 6 * MINUTE;
+    await settle(sync);
+    expect(listed('Postausgang')).toEqual([{ id, isDraft: false }]);
+    expect(listed('Entwürfe')).toEqual([]);
+  });
+
+  it('stops sending a message taken out of the Outbox', async () => {
+    const sync = createSync();
+    await settle(sync);
+    const { id } = store.createDraft({ kind: 'new', accountId })!;
+    store.saveDraft(id, content('<p>Never mind</p>'));
+    await settle(sync);
+    const remoteId = remoteIdOf(id)!;
+    graph.offline = true;
+    store.requestSend(id);
+    store.moveToRole([id], 'deleted');
+    graph.offline = false;
+    await settle(sync);
+    expect(graph.sent).toEqual([]);
+    expect(graph.find(remoteId)).toMatchObject({ isDraft: true });
+    expect(listed('Gelöschte Elemente')).toEqual([{ id, isDraft: true }]);
+  });
+
+  it('makes a draft again that is gone there when it is sent, and sends that', async () => {
+    const sync = createSync();
+    await settle(sync);
+    const { id } = store.createDraft({ kind: 'new', accountId })!;
+    store.saveDraft(id, content('<p>Again</p>'));
+    await settle(sync);
+    const first = remoteIdOf(id)!;
+    graph.removeMessage(drafts, first);
+    store.requestSend(id);
+    await settle(sync);
+    const second = remoteIdOf(id)!;
+    expect(second).not.toBe(first);
+    expect(graph.sent).toEqual([second]);
+    expect(graph.body(second)!.content).toContain('Again');
+  });
+});
+
+describe('drafts written elsewhere', () => {
+  const anna = { emailAddress: { name: 'Anna Berg', address: 'anna@remote.example' } };
+  const boss = { emailAddress: { name: '', address: 'boss@remote.example' } };
+  const reply =
+    '<html><head><style>.q { color: gray }</style></head><body>' +
+    '<div class="elementToProof">Started on the phone</div><div id="appendonsend"></div>' +
+    '<hr style="display:inline-block;width:98%" tabindex="-1">' +
+    '<div id="divRplyFwdMsg" dir="ltr"><b>From:</b> Anna</div><div class="q">Earlier</div>' +
+    '</body></html>';
+  const listed = (name: string) =>
+    store
+      .listMessages(folder(name).id, 'all', 0, 50)
+      .messages.map(({ id, subject, isDraft }) => ({ id, subject, isDraft }));
+  const idOf = (subject: string) =>
+    listed('Entwürfe').find((entry) => entry.subject === subject)!.id;
+  let remoteId: string;
+
+  beforeEach(() => {
+    graph.addFolder('Postausgang', { wellKnown: 'outbox' });
+    // As Graph has it, a draft has no sender yet.
+    remoteId = graph.addMessage(drafts, {
+      subject: 'RE: Plans',
+      from: null,
+      toRecipients: [anna],
+      bccRecipients: [boss],
+      isRead: true,
+      isDraft: true,
+    });
+    graph.setBody(remoteId, 'html', reply);
+    graph.addMessage(drafts, { subject: 'Moved here', isDraft: false });
+  });
+
+  it('shows them as drafts and opens them with the text apart from the quote', async () => {
+    const sync = createSync();
+    await settle(sync);
+    const id = idOf('RE: Plans');
+    expect(listed('Entwürfe')).toContainEqual({ id, subject: 'RE: Plans', isDraft: true });
+    // A message moved into Drafts is no draft.
+    expect(store.openDraft(idOf('Moved here'))).toBeNull();
+
+    await sync.loadBody(id, remoteId);
+    expect(store.openDraft(id)).toMatchObject({
+      kind: 'new',
+      from: { name: 'Me', address: 'me@remote.example' },
+      to: [{ name: 'Anna Berg', address: 'anna@remote.example' }],
+      bcc: [{ name: '', address: 'boss@remote.example' }],
+      subject: 'RE: Plans',
+      text: '<div class="elementToProof">Started on the phone</div>',
+      quote:
+        '<style>.q { color: gray }</style><div id="appendonsend"></div>' +
+        '<hr style="display:inline-block;width:98%" tabindex="-1">' +
+        '<div id="divRplyFwdMsg" dir="ltr"><b>From:</b> Anna</div><div class="q">Earlier</div>',
+    });
+
+    // Closed without a change, it opens next time with what was changed elsewhere meanwhile.
+    store.closeDraft(id);
+    expect(store.getDraft(id)).toBeNull();
+    expect(listed('Entwürfe')).toContainEqual({ id, subject: 'RE: Plans', isDraft: true });
+    graph.setBody(remoteId, 'html', reply.replace('Started', 'Changed'));
+    graph.updateMessage(drafts, remoteId, { bodyPreview: 'Changed on the phone' });
+    now += 16 * MINUTE;
+    await settle(sync);
+    await sync.loadBody(id, remoteId);
+    expect(store.openDraft(id)!.text).toContain('Changed on the phone');
+  });
+
+  it('saves a change with Bcc and quote kept, and sends it', async () => {
+    const sync = createSync();
+    await settle(sync);
+    const id = idOf('RE: Plans');
+    await sync.loadBody(id, remoteId);
+    const draft = store.openDraft(id)!;
+    store.saveDraft(id, { ...draft, text: '<p>Finished here</p>' });
+    store.closeDraft(id);
+    await settle(sync);
+
+    // Nothing is made anew.
+    const made = graph.requests.filter(
+      (request) => request === 'POST /me/messages' || request.includes('/create'),
+    );
+    expect(made).toEqual([]);
+    expect(graph.bccOf(remoteId)).toEqual([{ emailAddress: { address: 'boss@remote.example' } }]);
+    const body = graph.body(remoteId)!.content;
+    expect(body).toContain('Finished here');
+    expect(body).not.toContain('Started on the phone');
+    expect(body).toContain(
+      '<div id="divRplyFwdMsg" dir="ltr"><b>From:</b> Anna</div><div class="q">Earlier</div>',
+    );
+    // What the user wrote here stays after the editor closed.
+    expect(store.openDraft(id)!.text).toBe('<p>Finished here</p>');
+
+    store.requestSend(id);
+    await settle(sync);
+    expect(graph.sent).toEqual([remoteId]);
+    expect(listed('Gesendete Elemente')).toEqual([{ id, subject: 'RE: Plans', isDraft: false }]);
+  });
+
+  it('sends one nobody changed here as it is', async () => {
+    const sync = createSync();
+    await settle(sync);
+    const id = idOf('RE: Plans');
+    await sync.loadBody(id, remoteId);
+    store.openDraft(id);
+    store.requestSend(id);
+    await settle(sync);
+    const changes = graph.requests.filter(
+      (request) => !request.startsWith('GET') && request !== 'POST /$batch',
+    );
+    expect(changes).toEqual([`POST /me/messages/${remoteId}/send`]);
+    expect(graph.body(remoteId)!.content).toBe(reply);
+  });
+
+  it('takes one sent elsewhere for a draft no more', async () => {
+    const sync = createSync();
+    await settle(sync);
+    const id = idOf('RE: Plans');
+    await sync.loadBody(id, remoteId);
+    store.openDraft(id);
+    graph.moveMessage(remoteId, drafts, sent);
+    graph.updateMessage(sent, remoteId, { isDraft: false });
+    now += 16 * MINUTE;
+    await settle(sync);
+
+    expect(listed('Gesendete Elemente')).toEqual([{ id, subject: 'RE: Plans', isDraft: false }]);
+    expect(store.getDraft(id)).toBeNull();
+    expect(store.openDraft(id)).toBeNull();
   });
 });

@@ -24,12 +24,13 @@ export function ReadingPlaceholder({ loading }: { loading: boolean }) {
   );
 }
 
-// What the reading pane does with messages: answering them, and closing a thrown away draft.
+// What the reading pane does with messages: answering them, and closing a sent or thrown away
+// draft.
 export interface ReadingActions {
   // Set when the user has more than one account, so a draft shows who writes it.
   showFrom: boolean;
   onRespond(kind: ResponseKind, messageId: number): void;
-  onDiscarded(sourceId: number | null): void;
+  onClosed(sourceId: number | null): void;
 }
 
 interface ReadingPaneProps extends ReadingActions {
@@ -39,7 +40,7 @@ interface ReadingPaneProps extends ReadingActions {
 }
 
 // One message, when the list shows messages one by one. A draft written here opens in the editor.
-export function ReadingPane({ open, dark, showFrom, onRespond, onDiscarded }: ReadingPaneProps) {
+export function ReadingPane({ open, dark, showFrom, onRespond, onClosed }: ReadingPaneProps) {
   const styles = useReadingStyles();
   const { message } = open;
   if (!message) return <ReadingPlaceholder loading={message === undefined} />;
@@ -47,13 +48,7 @@ export function ReadingPane({ open, dark, showFrom, onRespond, onDiscarded }: Re
     <article className={styles.root}>
       <h1 className={styles.subject}>{message.subject || t('reading.noSubject')}</h1>
       {message.isDraft ? (
-        <Compose
-          id={message.id}
-          size="fill"
-          dark={dark}
-          showFrom={showFrom}
-          onDiscarded={onDiscarded}
-        />
+        <Compose id={message.id} size="fill" dark={dark} showFrom={showFrom} onClosed={onClosed} />
       ) : (
         <MessageCard
           key={message.id}

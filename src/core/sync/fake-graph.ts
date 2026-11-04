@@ -41,11 +41,12 @@ export class FakeGraph {
   offline = false;
   // Graph keeps immutable IDs when a message moves. Lets a test check what happens if not.
   newIdOnMove = false;
+  // The messages sent, in order, so a test sees one sent twice.
+  readonly sent: string[] = [];
   private readonly folders = new Map<string, FakeFolder>();
   private readonly changes: Change[] = [];
   private readonly bodies = new Map<string, { contentType: string; content: string }>();
   private readonly attachments = new Map<string, (FakeAttachment & { id: string })[]>();
-  private readonly bcc = new Map<string, unknown>();
   private seq = 0;
   private oldestValidSeq = 0;
   private nextId = 1;
@@ -194,6 +195,8 @@ export class FakeGraph {
       path,
     );
     if (answer && method === 'POST') return this.createAnswer(answer[1]!, answer[2]!);
+    const send = /^\/me\/messages\/([^/]+)\/send$/.exec(path);
+    if (send && method === 'POST') return this.sendDraft(send[1]!);
     const move = /^\/me\/messages\/([^/]+)\/move$/.exec(path);
     if (move && method === 'POST') {
       const { destinationId } = JSON.parse(init.body as string) as { destinationId?: string };
@@ -234,7 +237,32 @@ export class FakeGraph {
     const body = this.bodies.get(id) ?? { contentType: 'html', content: `<p>Text of ${id}</p>` };
     // As with Graph, pictures inside the text alone do not count as attachments.
     const hasAttachments = attachments.some((entry) => !entry.isInline);
-    return json(200, { id, body, hasAttachments });
+    const isDraft = this.find(id)!.isDraft ?? false;
+    return json(200, { id, body, hasAttachments, isDraft });
+  }
+
+  // Sends a draft, as POST /me/messages/{id}/send does: it goes to Sent Items under the same
+  // immutable ID, and the answer has no content.
+  private sendDraft(id: string): Response {
+    const from = [...this.folders.values()].find((entry) => entry.messages.has(id));
+    if (!from) return failure(404, 'ErrorItemNotFound', 'The message does not exist');
+    const message = from.messages.get(id)!;
+    if (!message.isDraft) return failure(400, 'ErrorInvalidRequest', 'This is not a draft');
+    const recipients = [
+      ...(message.toRecipients ?? []),
+      ...(message.ccRecipients ?? []),
+      ...(message.bccRecipients ?? []),
+    ];
+    if (recipients.length === 0) {
+      return failure(400, 'ErrorInvalidRecipients', 'At least one recipient is not valid.');
+    }
+    const sentItems = [...this.folders.values()].find((entry) => entry.wellKnown === 'sentitems');
+    if (!sentItems) return failure(500, 'Test', 'There is no Sent Items folder');
+    const at = new Date().toISOString();
+    this.removeMessage(from.id, id);
+    this.addMessage(sentItems.id, { ...message, isDraft: false, sentDateTime: at });
+    this.sent.push(id);
+    return new Response(null, { status: 202 });
   }
 
   private moveRequest(id: string, destinationId: string): Response {
@@ -266,6 +294,7 @@ export class FakeGraph {
       from: { emailAddress: { name: 'Me', address: 'me@remote.example' } },
       toRecipients: [],
       isRead: true,
+      isDraft: true,
     });
     return this.patch(id, fields, 201);
   }
@@ -283,6 +312,7 @@ export class FakeGraph {
       from: { emailAddress: { name: 'Me', address: 'me@remote.example' } },
       toRecipients: forward ? [] : [source.from ?? {}],
       isRead: true,
+      isDraft: true,
     });
     this.setBody(id, 'html', '<p>Quoted by the server</p>');
     return json(201, this.find(id));
@@ -292,16 +322,20 @@ export class FakeGraph {
   private patch(id: string, changes: Record<string, unknown>, status = 200): Response {
     const folder = [...this.folders.values()].find((entry) => entry.messages.has(id));
     if (!folder) return failure(404, 'ErrorItemNotFound', 'The message does not exist');
-    const allowed = ['isRead', 'flag', 'subject', 'body', 'toRecipients', 'ccRecipients'];
-    const unknown = Object.keys(changes).filter(
-      (key) => !allowed.includes(key) && key !== 'bccRecipients',
-    );
+    const allowed = [
+      'isRead',
+      'flag',
+      'subject',
+      'body',
+      'toRecipients',
+      'ccRecipients',
+      'bccRecipients',
+    ];
+    const unknown = Object.keys(changes).filter((key) => !allowed.includes(key));
     if (unknown.length > 0) return failure(400, 'ErrorInvalidProperty', unknown.join(', '));
-    const { body, bccRecipients, ...fields } = changes as Partial<GraphMessage> & {
+    const { body, ...fields } = changes as Partial<GraphMessage> & {
       body?: { contentType: string; content: string };
-      bccRecipients?: unknown;
     };
-    if (bccRecipients) this.bcc.set(id, bccRecipients);
     if (body) {
       this.bodies.set(id, { contentType: body.contentType.toLowerCase(), content: body.content });
       const text = body.content
@@ -314,9 +348,9 @@ export class FakeGraph {
     return json(status, folder.messages.get(id));
   }
 
-  // Who a draft goes to in secret. Graph does not list it with the other fields.
+  // Who a draft goes to in secret.
   bccOf(id: string): unknown {
-    return this.bcc.get(id);
+    return this.find(id)?.bccRecipients;
   }
 
   private toFolder(folder: FakeFolder): GraphFolder {

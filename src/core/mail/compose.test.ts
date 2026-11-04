@@ -5,6 +5,7 @@ import {
   draftPreview,
   responseRecipients,
   responseSubject,
+  splitDraftBody,
   type QuotedMessage,
 } from './compose';
 
@@ -86,5 +87,64 @@ describe('the body for the provider', () => {
   it('previews the text with its signs', () => {
     expect(draftPreview('<p>Tom &amp; Jerry &lt;3</p><p>Next</p>', '')).toBe('Tom & Jerry <3 Next');
     expect(draftPreview('', '<div>Quoted</div>')).toBe('Quoted');
+  });
+});
+
+describe('drafts written elsewhere', () => {
+  const quote = buildQuote(source, { contentType: 'html', content: '<p>Earlier</p>' }, '');
+
+  it('takes apart what this app saved, and the quote stays the same with each save', () => {
+    const split = splitDraftBody({
+      contentType: 'html',
+      content: draftHtml('<p>Hi</p><p></p>', quote),
+    });
+    expect(split).toEqual({
+      text:
+        '<div style="font-family: Aptos, Calibri, Helvetica, sans-serif; font-size: 12pt;">' +
+        '<p style="margin: 0">Hi</p><p style="margin: 0"><br></p></div>',
+      quote,
+    });
+    // The editor makes paragraphs of the text before it is saved again.
+    const again = draftHtml('<p>Hi</p><p></p>', split.quote);
+    expect(splitDraftBody({ contentType: 'html', content: again }).quote).toBe(quote);
+  });
+
+  it('finds the quote of Outlook on the web, with the styles its classes need', () => {
+    const body =
+      '<html><head><style>.x { color: red }</style></head><body>' +
+      '<div class="elementToProof">See below</div><div id="appendonsend"></div>' +
+      '<hr style="display:inline-block;width:98%" tabindex="-1">' +
+      '<div id="divRplyFwdMsg" dir="ltr"><b>From:</b> Anna</div><div class="x">Earlier</div>' +
+      '</body></html>';
+    expect(splitDraftBody({ contentType: 'html', content: body })).toEqual({
+      text: '<div class="elementToProof">See below</div>',
+      quote:
+        '<style>.x { color: red }</style><div id="appendonsend"></div>' +
+        '<hr style="display:inline-block;width:98%" tabindex="-1">' +
+        '<div id="divRplyFwdMsg" dir="ltr"><b>From:</b> Anna</div><div class="x">Earlier</div>',
+    });
+    const mobile = '<div>Ok</div><div id="mail-editor-reference-message-container">Old</div>';
+    expect(splitDraftBody({ contentType: 'html', content: mobile })).toEqual({
+      text: '<div>Ok</div>',
+      quote: '<div id="mail-editor-reference-message-container">Old</div>',
+    });
+  });
+
+  it('keeps a draft without a quote whole', () => {
+    expect(
+      splitDraftBody({ contentType: 'html', content: '<body><p>Just this</p></body>' }),
+    ).toEqual({
+      text: '<p>Just this</p>',
+      quote: '',
+    });
+  });
+
+  it('turns plain text into paragraphs, with the quote after the line of underscores', () => {
+    const content = 'Hi <you>\n\nBye\n\n________________________________\nFrom: Anna\nEarlier';
+    expect(splitDraftBody({ contentType: 'text', content })).toEqual({
+      text: '<p>Hi &lt;you&gt;</p><p></p><p>Bye</p>',
+      quote: '<div>________________________________<br>From: Anna<br>Earlier</div>',
+    });
+    expect(splitDraftBody({ contentType: 'text', content: '' })).toEqual({ text: '', quote: '' });
   });
 });

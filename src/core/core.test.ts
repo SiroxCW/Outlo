@@ -13,6 +13,7 @@ import type {
 import { createEndpointPair } from '@shared/memory-endpoint';
 import { createClient, createServer } from '@shared/rpc';
 import { createCore } from './core';
+import type { GraphMessage } from './graph/mapping';
 import { FakeGraph } from './sync/fake-graph';
 
 const DEMO = { largeFolderSize: 300, otherFolderSize: 40, batchSize: 100 };
@@ -129,6 +130,73 @@ describe('core', () => {
     expect(first?.body?.content).toContain('<p>');
     expect(await client.request('messages.get', { id: summary!.id })).toEqual(first);
     expect(await client.request('messages.get', { id: 9_999_999 })).toBeNull();
+  });
+
+  it('opens the drafts of the demo in the editor and keeps them when nothing changed', async () => {
+    const { client, folders, inbox } = await startSeeded();
+    const drafts = folders.find(
+      (folder) => folder.role === 'drafts' && folder.accountId === inbox.accountId,
+    )!;
+    const list = () =>
+      client.request('messages.list', { folderId: drafts.id, filter: 'all', offset: 0, limit: 5 });
+    const [first] = (await list()).messages;
+    expect(first).toMatchObject({ isDraft: true });
+    const draft = await client.request('drafts.open', { id: first!.id });
+    expect(draft).toMatchObject({ id: first!.id, subject: first!.subject, quote: '' });
+    expect(draft!.text).toContain('<p>');
+
+    await client.request('drafts.close', { id: first!.id });
+    expect((await list()).messages[0]).toEqual(first);
+    expect(await client.request('drafts.open', { id: first!.id })).toEqual(draft);
+    expect(await client.request('drafts.open', { id: inbox.id + 9_999_999 })).toBeNull();
+  });
+
+  it('sends a draft only with recipients that are addresses, and in the demo at once', async () => {
+    const { client, inbox, folders } = await startSeeded();
+    const [source] = (
+      await client.request('messages.list', {
+        folderId: inbox.id,
+        filter: 'all',
+        offset: 0,
+        limit: 1,
+      })
+    ).messages;
+    const id = (await client.request('drafts.create', { kind: 'reply', messageId: source!.id }))!;
+    const draft = (await client.request('drafts.open', { id }))!;
+    const content = { to: [], cc: [], bcc: [], subject: draft.subject, text: '<p>Thanks</p>' };
+    expect(await client.request('drafts.send', { id, content })).toEqual({
+      status: 'refused',
+      reason: 'noRecipients',
+    });
+    // What the editor had is kept all the same.
+    expect((await client.request('drafts.open', { id }))!.text).toBe('<p>Thanks</p>');
+    const wrong = { ...content, cc: [{ name: '', address: 'not an address' }] };
+    expect(await client.request('drafts.send', { id, content: wrong })).toEqual({
+      status: 'refused',
+      reason: 'invalidAddress',
+    });
+
+    const sent = folders.find(
+      (folder) => folder.role === 'sent' && folder.accountId === inbox.accountId,
+    )!;
+    const right = { ...content, to: draft.to };
+    expect(await client.request('drafts.send', { id, content: right })).toEqual({
+      status: 'sending',
+    });
+    expect(await client.request('drafts.open', { id })).toBeNull();
+    const [first] = (
+      await client.request('messages.list', {
+        folderId: sent.id,
+        filter: 'all',
+        offset: 0,
+        limit: 1,
+      })
+    ).messages;
+    expect(first).toMatchObject({ id, isDraft: false, subject: draft.subject });
+    expect(await client.request('drafts.send', { id, content: right })).toEqual({
+      status: 'refused',
+      reason: 'gone',
+    });
   });
 
   it('marks a message as read, updates the counter and tells the UI', async () => {
@@ -451,13 +519,14 @@ describe('message texts and attachments', () => {
     displayName: 'A',
   } as const;
 
-  async function startWithMail(html: string) {
+  async function startWithMail(html: string, fields: Partial<GraphMessage> = {}) {
     const graph = new FakeGraph();
     const inbox = graph.addFolder('Inbox', { wellKnown: 'inbox' });
     // Old enough that the text is not fetched ahead, so the test decides when it is.
     const remoteId = graph.addMessage(inbox, {
       subject: 'Old mail',
       receivedDateTime: '2020-01-01T00:00:00Z',
+      ...fields,
     });
     graph.setBody(remoteId, 'html', html);
 
@@ -526,6 +595,19 @@ describe('message texts and attachments', () => {
     graph.offline = true;
     await expect(client.request('messages.loadBody', { id })).rejects.toThrow();
     expect(await client.request('messages.loadBody', { id: 9999 })).toBeNull();
+  });
+
+  it('fetches the text of a draft written elsewhere when it opens', async () => {
+    const { graph, client, id } = await startWithMail('<p>Started elsewhere</p>', {
+      isDraft: true,
+    });
+    graph.offline = true;
+    await expect(client.request('drafts.open', { id })).rejects.toThrow();
+    graph.offline = false;
+    expect(await client.request('drafts.open', { id })).toMatchObject({
+      text: '<p>Started elsewhere</p>',
+      quote: '',
+    });
   });
 
   it('fetches internet pictures only for addresses that occur in the message', async () => {

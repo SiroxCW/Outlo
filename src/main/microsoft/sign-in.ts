@@ -1,9 +1,5 @@
 import { join } from 'node:path';
-import {
-  CryptoProvider,
-  InteractionRequiredAuthError,
-  PublicClientApplication,
-} from '@azure/msal-node';
+import { CryptoProvider, PublicClientApplication } from '@azure/msal-node';
 import { app, safeStorage, shell } from 'electron';
 import type { AddAccountResult, TokenResult } from '@shared/api';
 import { createLog } from '@shared/log';
@@ -11,6 +7,7 @@ import { requestCore } from '../core-process';
 import { ADMIN_CONSENT_URL, AUTHORITY, CLIENT_ID, SCOPES } from './config';
 import { classifyRedirectError, listenForRedirect, SignInAborted, type Loopback } from './loopback';
 import { createCachePlugin } from './token-cache';
+import { classifyTokenError } from './token-errors';
 
 const SIGN_IN_TIMEOUT = 10 * 60 * 1000;
 const log = createLog('sign-in');
@@ -127,12 +124,12 @@ export async function getMicrosoftToken(
       expiresAt: result.expiresOn?.getTime() ?? Date.now(),
     };
   } catch (error) {
-    if (error instanceof InteractionRequiredAuthError) {
+    const kind = classifyTokenError(error);
+    if (kind === 'signInNeeded') {
       log.warn('Microsoft asks to sign in again', {}, error);
       return { status: 'signInNeeded' };
     }
-    const code = (error as { errorCode?: string }).errorCode ?? '';
-    if (/network|endpoints_resolution|timeout/.test(code)) return { status: 'offline' };
+    if (kind === 'offline') return { status: 'offline' };
     log.error('Getting an access token failed', {}, error);
     return { status: 'failed', message: error instanceof Error ? error.message : String(error) };
   }

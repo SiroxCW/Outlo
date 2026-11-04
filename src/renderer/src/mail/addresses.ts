@@ -1,10 +1,6 @@
 import type { Address } from '@shared/api';
 
-const VALID = /^[^\s@<>()",;]+@[^\s@<>()",;]+\.[^\s@<>()",;]+$/;
-
-export function isValidAddress(address: string): boolean {
-  return VALID.test(address);
-}
+export { isValidAddress } from '@shared/addresses';
 
 // Addresses as people type or paste them: "Name <address>" or the address alone, separated by
 // semicolons, commas or lines. A comma in quotes, as in "Berg, Anna", belongs to the name.

@@ -676,6 +676,7 @@ describe('drafts', () => {
       text: '',
       quote: '',
       sourceId: null,
+      sendError: null,
     });
     const [listed] = store.listMessages(drafts, 'all', 0, 10).messages;
     expect(listed).toMatchObject({

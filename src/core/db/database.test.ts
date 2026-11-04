@@ -163,6 +163,34 @@ describe('schema', () => {
     expect(db.prepare('SELECT count(*) AS n FROM attachment_contents').get()).toEqual({ n: 0 });
   });
 
+  it('upgrades a version 10 database: drafts known so far, and Drafts folders read again', () => {
+    const db = new DatabaseSync(':memory:');
+    migrate(db, MIGRATIONS.slice(0, 10));
+    db.exec(`
+      INSERT INTO accounts (id, provider, email, display_name) VALUES (1, 'graph', 'a', 'A');
+      INSERT INTO folders (id, account_id, name, role, sync_link, sync_pending)
+      VALUES (1, 1, 'Drafts', 'drafts', 'link', 0), (2, 1, 'Inbox', 'inbox', 'link', 0);
+      INSERT INTO messages (id, account_id, folder_id, remote_id, received_at)
+      VALUES (1, 1, 1, 'written-here', 5), (2, 1, 1, 'written-elsewhere', 5),
+        (3, 1, 2, 'received', 5), (4, 1, 1, NULL, 5);
+      INSERT INTO drafts (message_id, kind, bcc_recipients)
+      VALUES (1, 'new', '[{"name":"","address":"b@x.example"}]');
+    `);
+    migrate(db);
+    expect(db.prepare('SELECT id, is_draft, bcc_recipients FROM messages').all()).toEqual([
+      { id: 1, is_draft: 1, bcc_recipients: '[{"name":"","address":"b@x.example"}]' },
+      { id: 2, is_draft: 0, bcc_recipients: '[]' },
+      { id: 3, is_draft: 0, bcc_recipients: '[]' },
+      // A demo draft, which has no provider.
+      { id: 4, is_draft: 1, bcc_recipients: '[]' },
+    ]);
+    expect(db.prepare('SELECT adopted FROM drafts').all()).toEqual([{ adopted: 0 }]);
+    expect(db.prepare('SELECT id, sync_link, sync_pending FROM folders').all()).toEqual([
+      { id: 1, sync_link: null, sync_pending: 1 },
+      { id: 2, sync_link: 'link', sync_pending: 0 },
+    ]);
+  });
+
   it('does not allow the same account of a provider twice', () => {
     const db = new DatabaseSync(':memory:');
     migrate(db);

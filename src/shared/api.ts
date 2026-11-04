@@ -111,9 +111,15 @@ export interface Draft extends DraftContent {
   // The message that is answered or forwarded, while it is stored here. Its pictures belong to
   // the quote.
   sourceId: number | null;
+  // Why the provider refused to send it the last time, until the user sends it again.
+  sendError: string | null;
 }
 
 export const MAX_RECIPIENTS = 500;
+
+// Why a draft was not sent: nobody to send it to, an entry that is not an address, or the
+// draft is gone or already being sent.
+export type SendRefusal = 'noRecipients' | 'invalidAddress' | 'gone';
 export const MAX_DRAFT_TEXT = 2_000_000;
 
 // Which part of an inbox is shown: its Focused or its Other tab. Other folders use 'all'.
@@ -239,13 +245,22 @@ export type CoreRequests = {
     params: { kind: 'new'; accountId: number } | { kind: ResponseKind; messageId: number };
     result: number | null;
   };
-  'drafts.get': { params: { id: number }; result: Draft | null };
+  // Opens a draft in the editor, also one written elsewhere. Null when it is no draft (any
+  // more). Fails when its text cannot be fetched now.
+  'drafts.open': { params: { id: number }; result: Draft | null };
   // Stores what the user wrote. It goes to the provider in the background.
   'drafts.save': { params: { id: number; content: DraftContent }; result: undefined };
   // The editor closed, with what it had not saved yet. A draft nobody wrote in is removed.
   'drafts.close': { params: { id: number; content?: DraftContent }; result: undefined };
   // Throws a draft away: to Deleted Items, or for good when the provider never had it.
   'drafts.discard': { params: { id: number }; result: undefined };
+  // Saves what the editor has and sends the draft. It waits in the Outbox until the provider
+  // took it. Refused here when nobody would get it or an address is not one: then it stays a
+  // draft and the result says why.
+  'drafts.send': {
+    params: { id: number; content: DraftContent };
+    result: { status: 'sending' } | { status: 'refused'; reason: SendRefusal };
+  };
 
   'sync.status': { params: undefined; result: AccountSyncStatus[] };
   // Checks all accounts for news right away.

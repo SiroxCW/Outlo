@@ -71,6 +71,27 @@ describe('GraphClient', () => {
     expect(calls).toHaveLength(3);
   });
 
+  it('reads answers without content, as for a message to send', async () => {
+    const { client } = setup([
+      new Response(null, { status: 202 }),
+      new Response(null, { status: 204 }),
+    ]);
+    expect(await client.request('/me/messages/a/send', { method: 'POST' })).toBeUndefined();
+    expect(await client.request('/me/messages/a', { method: 'PATCH', body: {} })).toBeUndefined();
+  });
+
+  it('does not repeat a POST after a gateway time-out, which may come after the work was done', async () => {
+    const timeout = () => fail(504, {}, { error: { code: 'GatewayTimeout', message: 'Late' } });
+    const posted = setup([timeout()]);
+    await expect(
+      posted.client.request('/me/messages/a/send', { method: 'POST' }),
+    ).rejects.toMatchObject({ status: 504 });
+    expect(posted.calls).toHaveLength(1);
+    const read = setup([timeout(), ok()]);
+    await read.client.request('/me');
+    expect(read.calls).toHaveLength(2);
+  });
+
   it('never waits longer than five minutes', async () => {
     const { client, waits } = setup([fail(429, { 'Retry-After': '86400' }), ok()]);
     await client.request('/me');
