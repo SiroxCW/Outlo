@@ -248,6 +248,10 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
           showSearch={!webAccount}
           search={search}
           onSearch={setSearch}
+          onRefresh={() => {
+            if (webAccount) window.outlo.web.reload(webAccount.id);
+            else if (mailAccounts.length > 0) void window.outlo.request('sync.now', undefined);
+          }}
         >
           <SettingsMenu
             theme={themeChoice}

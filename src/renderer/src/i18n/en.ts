@@ -1,5 +1,6 @@
 export const en = {
   'app.name': 'Outlo Mail',
+  'titleBar.refresh': 'Refresh',
   'search.placeholder': 'Search',
   'search.results': 'Results',
   'search.none': 'Nothing found',

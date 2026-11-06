@@ -1,10 +1,20 @@
-import { Input, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
-import { SearchRegular } from '@fluentui/react-icons';
-import type { ReactNode } from 'react';
+import {
+  Button,
+  Input,
+  makeStyles,
+  mergeClasses,
+  tokens,
+  Tooltip,
+} from '@fluentui/react-components';
+import { ArrowClockwiseRegular, SearchRegular } from '@fluentui/react-icons';
+import { useRef, useState, type ReactNode } from 'react';
 import { TITLE_BAR_HEIGHT } from '@shared/api';
 import iconUrl from '../../../../resources/icon.svg';
 import { t } from '../i18n';
 import { barBackground } from '../theme';
+
+// Keeps repeated clicks from triggering back-to-back refreshes while still spinning the button.
+const REFRESH_COOLDOWN = 5_000;
 
 const useStyles = makeStyles({
   root: {
@@ -30,6 +40,14 @@ const useStyles = makeStyles({
     fontWeight: tokens.fontWeightSemibold,
   },
   icon: { width: '24px', height: '24px' },
+  refreshIcon: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    transitionProperty: 'transform',
+    transitionDuration: '500ms',
+    transitionTimingFunction: 'ease-in-out',
+  },
   search: { width: '352px', maxWidth: '40vw' },
   end: { marginLeft: 'auto', display: 'flex', alignItems: 'center', paddingRight: '8px' },
 });
@@ -42,6 +60,7 @@ interface TitleBarProps {
   showSearch: boolean;
   search: string;
   onSearch(query: string): void;
+  onRefresh?: () => void;
   // Buttons at the right end of the bar.
   children?: ReactNode;
 }
@@ -49,6 +68,17 @@ interface TitleBarProps {
 export function TitleBar(props: TitleBarProps) {
   const { customFrame, dark, search, onSearch } = props;
   const styles = useStyles();
+  const [turns, setTurns] = useState(0);
+  const nextRefreshAt = useRef(0);
+
+  const handleRefresh = () => {
+    setTurns((count) => count + 1);
+    const now = Date.now();
+    if (now < nextRefreshAt.current) return;
+    nextRefreshAt.current = now + REFRESH_COOLDOWN;
+    props.onRefresh?.();
+  };
+
   return (
     <header
       className={mergeClasses(
@@ -61,6 +91,22 @@ export function TitleBar(props: TitleBarProps) {
       <div className={styles.brand}>
         <img className={styles.icon} src={iconUrl} alt="" />
         {t('app.name')}
+        {/* Beside the button, inside the title bar: below it the page of a web account may lie. */}
+        <Tooltip content={t('titleBar.refresh')} relationship="label" positioning="after">
+          <Button
+            className="window-no-drag"
+            appearance="subtle"
+            icon={
+              <span
+                className={styles.refreshIcon}
+                style={{ transform: `rotate(${turns * 360}deg)` }}
+              >
+                <ArrowClockwiseRegular />
+              </span>
+            }
+            onClick={handleRefresh}
+          />
+        </Tooltip>
       </div>
       {props.showSearch && (
         <Input
