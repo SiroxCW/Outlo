@@ -191,6 +191,68 @@ describe('schema', () => {
     ]);
   });
 
+  it('upgrades a version 11 database: attachments known so far are as the provider has them', () => {
+    const db = new DatabaseSync(':memory:');
+    migrate(db, MIGRATIONS.slice(0, 11));
+    db.exec(`
+      INSERT INTO accounts (id, provider, email, display_name) VALUES (1, 'graph', 'a', 'A');
+      INSERT INTO folders (id, account_id, name) VALUES (1, 1, 'Inbox');
+      INSERT INTO messages (id, account_id, folder_id, remote_id, received_at)
+      VALUES (1, 1, 1, 'm', 5);
+      INSERT INTO attachments (id, message_id, remote_id, name, content_type, size, is_inline)
+      VALUES (1, 1, 'a', 'file.pdf', 'application/pdf', 10, 0);
+    `);
+    migrate(db);
+    expect(
+      db.prepare('SELECT pending, error, upload_url, upload_offset FROM attachments').all(),
+    ).toEqual([{ pending: null, error: null, upload_url: null, upload_offset: 0 }]);
+    expect(() => db.exec("UPDATE attachments SET pending = 'later'")).toThrow(/CHECK/);
+    expect(() => db.exec("UPDATE attachments SET pending = 'unused'")).not.toThrow();
+  });
+
+  it('upgrades a version 12 database: texts without the pictures now shown, and sent mail taken for drafts', () => {
+    const db = new DatabaseSync(':memory:');
+    migrate(db, MIGRATIONS.slice(0, 12));
+    const MB = 1024 * 1024;
+    db.exec(`
+      INSERT INTO accounts (id, provider, email, display_name) VALUES (1, 'graph', 'a', 'A');
+      INSERT INTO folders (id, account_id, name, role, sync_link, sync_pending)
+      VALUES (1, 1, 'Inbox', 'inbox', 'link', 0), (2, 1, 'Deleted', 'deleted', 'link', 0),
+        (3, 1, 'Drafts', 'drafts', 'link', 0), (4, 1, 'Archive', 'archive', 'link', 0);
+      INSERT INTO messages (id, account_id, folder_id, remote_id, received_at, is_draft)
+      VALUES (1, 1, 1, 'photo', 5, 0), (2, 1, 1, 'kept', 5, 0), (3, 1, 1, 'huge', 5, 0),
+        (4, 1, 1, 'unused', 5, 0), (5, 1, 1, 'document', 5, 0), (6, 1, 1, NULL, 5, 0),
+        (7, 1, 1, 'written', 5, 1), (8, 1, 1, 'small', 5, 0),
+        (9, 1, 2, 'sent', 5, 1), (10, 1, 3, 'draft', 5, 1), (11, 1, 4, 'archived', 5, 0);
+      INSERT INTO drafts (message_id, kind) VALUES (7, 'new');
+      INSERT INTO message_bodies (message_id, content_type, content)
+      SELECT id, 'html', '<p><img src="cid:pic"></p>' FROM messages WHERE id <= 8;
+      UPDATE message_bodies SET content = '<p>No picture</p>' WHERE message_id = 4;
+      INSERT INTO attachments (id, message_id, remote_id, name, content_type, size, is_inline,
+        content_id)
+      VALUES (1, 1, 'a', 'photo.jpg', 'image/JPEG', ${20 * MB}, 1, 'pic'),
+        (2, 2, 'a', 'shot.png', 'image/png', ${20 * MB}, 1, 'pic'),
+        (3, 3, 'a', 'huge.png', 'image/png', ${25 * MB + 1}, 1, 'pic'),
+        (4, 4, 'a', 'shot.png', 'image/png', ${20 * MB}, 1, 'pic'),
+        (5, 5, 'a', 'plan.pdf', 'application/pdf', ${20 * MB}, 1, 'pic'),
+        (6, 6, NULL, 'shot.png', 'image/png', ${20 * MB}, 1, 'pic'),
+        (7, 7, 'a', 'shot.png', 'image/png', ${20 * MB}, 1, 'pic'),
+        (8, 8, 'a', 'shot.png', 'image/png', ${5 * MB}, 1, 'pic');
+      INSERT INTO attachment_contents (attachment_id, content) VALUES (2, x'01');
+    `);
+    migrate(db);
+    // Only the text whose picture the old limit left out is fetched again.
+    expect(db.prepare('SELECT message_id FROM message_bodies').all()).toEqual(
+      [2, 3, 4, 5, 6, 7, 8].map((id) => ({ message_id: id })),
+    );
+    expect(db.prepare('SELECT id, sync_link, sync_pending FROM folders').all()).toEqual([
+      { id: 1, sync_link: 'link', sync_pending: 0 },
+      { id: 2, sync_link: null, sync_pending: 1 },
+      { id: 3, sync_link: 'link', sync_pending: 0 },
+      { id: 4, sync_link: 'link', sync_pending: 0 },
+    ]);
+  });
+
   it('does not allow the same account of a provider twice', () => {
     const db = new DatabaseSync(':memory:');
     migrate(db);

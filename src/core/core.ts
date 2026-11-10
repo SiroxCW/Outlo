@@ -1,10 +1,15 @@
 import { writeFile } from 'node:fs/promises';
 import {
+  CONTENT_ID,
+  MAX_ATTACHMENT_SIZE,
   MAX_DRAFT_TEXT,
+  MAX_FILES_AT_ONCE,
   MAX_IMAGE_URLS,
   MAX_PAGE_SIZE,
+  MAX_PICTURE_SIZE,
   MAX_RECIPIENTS,
   MAX_TIME_BOUNDARIES,
+  PICTURE_TYPES,
   type CoreEvents,
   type CoreRequests,
   type DraftContent,
@@ -15,6 +20,7 @@ import {
   type ListOptions,
   type MessageFilter,
   type MoveRole,
+  type NewFile,
   type SortField,
 } from '@shared/api';
 import { isValidAddress } from '@shared/addresses';
@@ -68,6 +74,25 @@ function listOptions(input: Record<string, unknown>): ListOptions {
     options.conversations = check.boolean(input.conversations, 'conversations');
   }
   return options;
+}
+
+// Files come from the UI, which read them from where the user picked or dropped them.
+function newFiles(value: unknown): NewFile[] {
+  if (!Array.isArray(value) || value.length > MAX_FILES_AT_ONCE) {
+    throw new Error(`files must be a list of at most ${MAX_FILES_AT_ONCE} files`);
+  }
+  return value.map((entry, index) => {
+    const file = check.record(entry, `files[${index}]`);
+    if (!(file.content instanceof Uint8Array) || file.content.length > MAX_ATTACHMENT_SIZE) {
+      throw new Error(`files[${index}].content must be at most ${MAX_ATTACHMENT_SIZE} bytes`);
+    }
+    const contentType = check.text(file.contentType, `files[${index}].contentType`, 200);
+    return {
+      name: check.text(file.name, `files[${index}].name`, 255).trim() || 'attachment',
+      contentType: contentType || 'application/octet-stream',
+      content: file.content,
+    };
+  });
 }
 
 function draftContent(value: unknown): DraftContent {
@@ -278,6 +303,47 @@ export function createCore(options: CoreOptions) {
         return undefined;
       },
 
+      'drafts.attach': (params) => {
+        const input = check.record(params, 'params');
+        const changed = store.addAttachments(check.id(input.id, 'id'), newFiles(input.files));
+        if (!changed) return null;
+        announce(changed.folderIds, false);
+        engine?.sendChanges();
+        return changed.attachments;
+      },
+
+      'drafts.removeAttachment': (params) => {
+        const input = check.record(params, 'params');
+        const changed = store.removeAttachment(
+          check.id(input.id, 'id'),
+          check.id(input.attachmentId, 'attachmentId'),
+        );
+        if (!changed) return null;
+        announce(changed.folderIds, false);
+        engine?.sendChanges();
+        return changed.attachments;
+      },
+
+      'drafts.attachments': (params) => {
+        const id = check.id(check.record(params, 'params').id, 'id');
+        return store.draftExists(id) ? store.draftAttachments(id) : null;
+      },
+
+      'drafts.addPicture': (params) => {
+        const input = check.record(params, 'params');
+        const contentId = check.text(input.contentId, 'contentId', 100);
+        if (!CONTENT_ID.test(contentId)) throw new Error('contentId has signs it may not have');
+        const [file] = newFiles([input.file]);
+        if (file!.content.length > MAX_PICTURE_SIZE || !PICTURE_TYPES.test(file!.contentType)) {
+          throw new Error(`file must be a picture of at most ${MAX_PICTURE_SIZE} bytes`);
+        }
+        const folderIds = store.addPicture(check.id(input.id, 'id'), contentId, file!);
+        if (!folderIds) return false;
+        announce(folderIds, false);
+        engine?.sendChanges();
+        return true;
+      },
+
       'drafts.send': (params) => {
         const input = check.record(params, 'params');
         const id = check.id(input.id, 'id');
@@ -290,7 +356,11 @@ export function createCore(options: CoreOptions) {
         if (everyone.some((entry) => !isValidAddress(entry.address))) {
           return { status: 'refused', reason: 'invalidAddress' } as const;
         }
-        const accountId = store.getDraft(id)?.accountId;
+        const draft = store.getDraft(id);
+        if (draft?.attachments.some((entry) => entry.state === 'refused')) {
+          return { status: 'refused', reason: 'attachmentRefused' } as const;
+        }
+        const accountId = draft?.accountId;
         const requested = store.requestSend(id);
         if (!requested || accountId === undefined) {
           return { status: 'refused', reason: 'gone' } as const;

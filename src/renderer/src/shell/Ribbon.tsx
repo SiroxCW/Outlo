@@ -19,6 +19,7 @@ import {
   ArrowReplyAllRegular,
   ArrowReplyRegular,
   ArrowUndoRegular,
+  AttachRegular,
   ChatMultipleRegular,
   ClockRegular,
   ComposeRegular,
@@ -26,6 +27,8 @@ import {
   FlagFilled,
   FlagRegular,
   FolderArrowRightRegular,
+  ImageRegular,
+  LinkRegular,
   MailReadRegular,
   MailUnreadRegular,
   NavigationRegular,
@@ -40,6 +43,7 @@ import {
 import { useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import type { Folder, Message, ResponseKind, TitleBarStyle } from '@shared/api';
 import { t } from '../i18n';
+import type { ComposeActions } from '../mail/composeActions';
 import { THEME_CHOICES, THEME_LABELS, type ThemeChoice } from '../theme';
 
 const useStyles = makeStyles({
@@ -63,6 +67,8 @@ const useStyles = makeStyles({
     overflow: 'hidden',
   },
   group: { display: 'flex', flexDirection: 'column', padding: '0 4px' },
+  // Groups line up from the left. A divider of Fluent takes all free room otherwise.
+  divider: { flexGrow: 0 },
   groupButtons: { flexGrow: 1, display: 'flex', alignItems: 'flex-start', gap: '2px' },
   groupLabel: {
     textAlign: 'center',
@@ -118,7 +124,11 @@ interface RibbonProps {
   onDemo(demo: boolean): void;
   conversations: boolean;
   onConversations(on: boolean): void;
+  // Set while a draft is open. The Insert tab is there only then, as in Outlook.
+  compose: ComposeActions | undefined;
 }
+
+type RibbonTab = 'home' | 'view' | 'insert';
 
 function Group({ label, children }: { label: string; children: ReactNode }) {
   const styles = useStyles();
@@ -128,7 +138,7 @@ function Group({ label, children }: { label: string; children: ReactNode }) {
         <div className={styles.groupButtons}>{children}</div>
         <div className={styles.groupLabel}>{label}</div>
       </div>
-      <Divider vertical />
+      <Divider vertical className={styles.divider} />
     </>
   );
 }
@@ -228,8 +238,9 @@ function Small({ label, icon, onClick }: ActionProps) {
 
 export function Ribbon(props: RibbonProps) {
   const styles = useStyles();
-  const [tab, setTab] = useState<'home' | 'view'>('home');
-  const { message } = props;
+  const [chosen, setTab] = useState<RibbonTab>('home');
+  const tab = chosen === 'insert' && !props.compose ? 'home' : chosen;
+  const { message, compose } = props;
   const withMessage = (action: () => void) => (message ? action : undefined);
   const respond = props.onRespond;
 
@@ -246,10 +257,11 @@ export function Ribbon(props: RibbonProps) {
         <TabList
           size="small"
           selectedValue={tab}
-          onTabSelect={(_event, data) => setTab(data.value as 'home' | 'view')}
+          onTabSelect={(_event, data) => setTab(data.value as RibbonTab)}
         >
           <Tab value="home">{t('tab.home')}</Tab>
           <Tab value="view">{t('tab.view')}</Tab>
+          {compose && <Tab value="insert">{t('tab.insert')}</Tab>}
         </TabList>
       </div>
 
@@ -327,6 +339,28 @@ export function Ribbon(props: RibbonProps) {
           </Group>
           <Group label={t('ribbon.undo')}>
             <Large label={t('ribbon.undo')} icon={<ArrowUndoRegular />} />
+          </Group>
+        </div>
+      )}
+
+      {tab === 'insert' && compose && (
+        <div className={styles.ribbon}>
+          <Group label={t('ribbon.include')}>
+            <Large
+              label={t('ribbon.attachFile')}
+              icon={<AttachRegular />}
+              onClick={compose.attachFiles}
+            />
+          </Group>
+          <Group label={t('ribbon.links')}>
+            <Large label={t('ribbon.link')} icon={<LinkRegular />} onClick={compose.insertLink} />
+          </Group>
+          <Group label={t('ribbon.illustrations')}>
+            <Large
+              label={t('ribbon.pictures')}
+              icon={<ImageRegular />}
+              onClick={compose.insertPictures}
+            />
           </Group>
         </div>
       )}

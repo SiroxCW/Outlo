@@ -19,6 +19,17 @@ export interface FakeAttachment {
   type?: string;
 }
 
+interface UploadSession {
+  messageId: string;
+  name: string;
+  contentType: string;
+  size: number;
+  isInline: boolean;
+  contentId?: string;
+  parts: Uint8Array[];
+  received: number;
+}
+
 interface Change {
   seq: number;
   folderId: string;
@@ -26,6 +37,7 @@ interface Change {
 }
 
 const ROOT = 'root';
+const UPLOAD_ORIGIN = 'https://upload.fake.example';
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers });
 const failure = (status: number, code: string, message: string) =>
@@ -43,6 +55,9 @@ export class FakeGraph {
   newIdOnMove = false;
   // The messages sent, in order, so a test sees one sent twice.
   readonly sent: string[] = [];
+  // Graph counts the size of an attachment a little larger than the file.
+  attachmentSizeOverhead = 0;
+  private readonly uploads = new Map<string, UploadSession>();
   private readonly folders = new Map<string, FakeFolder>();
   private readonly changes: Change[] = [];
   private readonly bodies = new Map<string, { contentType: string; content: string }>();
@@ -112,7 +127,20 @@ export class FakeGraph {
       ...(this.attachments.get(messageId) ?? []),
       { ...attachment, id },
     ]);
+    this.attachmentsChanged(messageId);
     return id;
+  }
+
+  // The files of a message as the server has them.
+  attachmentsOf(messageId: string): (FakeAttachment & { id: string })[] {
+    return this.attachments.get(messageId) ?? [];
+  }
+
+  private attachmentsChanged(messageId: string): void {
+    const folder = [...this.folders.values()].find((entry) => entry.messages.has(messageId));
+    if (!folder) return;
+    const hasAttachments = this.attachmentsOf(messageId).some((entry) => !entry.isInline);
+    this.updateMessage(folder.id, messageId, { hasAttachments });
   }
 
   // The message as the server has it now, in whichever folder.
@@ -156,10 +184,15 @@ export class FakeGraph {
     const url = new URL(address);
     const path = decodeURIComponent(url.pathname.replace('/v1.0', ''));
     const method = init.method ?? 'GET';
-    this.requests.push(`${method} ${path}`);
+    this.requests.push(`${method} ${url.origin === UPLOAD_ORIGIN ? url.origin : ''}${path}`);
     if (this.offline) throw new TypeError('fetch failed');
 
     const headers = init.headers as Record<string, string>;
+    if (url.origin === UPLOAD_ORIGIN) {
+      const intercepted = this.intercept?.(url, method);
+      if (intercepted) return intercepted;
+      return this.uploadPart(path, headers, init.body as Uint8Array);
+    }
     if (!headers.Authorization?.startsWith('Bearer ')) {
       return failure(401, 'InvalidAuthenticationToken', 'No token');
     }
@@ -197,6 +230,16 @@ export class FakeGraph {
     if (answer && method === 'POST') return this.createAnswer(answer[1]!, answer[2]!);
     const send = /^\/me\/messages\/([^/]+)\/send$/.exec(path);
     if (send && method === 'POST') return this.sendDraft(send[1]!);
+    const files = /^\/me\/messages\/([^/]+)\/attachments(\/createUploadSession|\/([^/$]+))?$/.exec(
+      path,
+    );
+    if (files && method === 'POST' && files[2] === '/createUploadSession') {
+      return this.createUploadSession(files[1]!, JSON.parse(init.body as string));
+    }
+    if (files && method === 'POST' && !files[2]) {
+      return this.addFileAttachment(files[1]!, JSON.parse(init.body as string));
+    }
+    if (files && method === 'DELETE' && files[3]) return this.removeAttachment(files[1]!, files[3]);
     const move = /^\/me\/messages\/([^/]+)\/move$/.exec(path);
     if (move && method === 'POST') {
       const { destinationId } = JSON.parse(init.body as string) as { destinationId?: string };
@@ -228,7 +271,7 @@ export class FakeGraph {
         id: entry.id,
         name: entry.name,
         contentType: entry.contentType,
-        size: entry.content.byteLength,
+        size: entry.content.byteLength + this.attachmentSizeOverhead,
         isInline: entry.isInline ?? false,
         contentId: entry.contentId ?? null,
       }));
@@ -315,7 +358,113 @@ export class FakeGraph {
       isDraft: true,
     });
     this.setBody(id, 'html', '<p>Quoted by the server</p>');
+    // An answer keeps the pictures of the text, a forward all files.
+    for (const attachment of this.attachmentsOf(sourceId)) {
+      if (forward || attachment.isInline) this.addAttachment(id, { ...attachment });
+    }
     return json(201, this.find(id));
+  }
+
+  private existing(messageId: string): boolean {
+    return [...this.folders.values()].some((folder) => folder.messages.has(messageId));
+  }
+
+  // A small file, sent whole as base64.
+  private addFileAttachment(messageId: string, body: Record<string, unknown>): Response {
+    if (!this.existing(messageId)) {
+      return failure(404, 'ErrorItemNotFound', 'The message does not exist');
+    }
+    if (body['@odata.type'] !== '#microsoft.graph.fileAttachment') {
+      return failure(400, 'Test', 'Only file attachments are expected');
+    }
+    const content = Uint8Array.from(Buffer.from(String(body.contentBytes), 'base64'));
+    if (content.byteLength >= 3 * 1024 * 1024) {
+      return failure(413, 'ErrorRequestEntityTooLarge', 'The file is too large for one request');
+    }
+    const name = String(body.name);
+    const contentType = String(body.contentType ?? 'application/octet-stream');
+    const isInline = body.isInline === true;
+    const contentId = typeof body.contentId === 'string' ? body.contentId : undefined;
+    const id = this.addAttachment(messageId, { name, contentType, content, isInline, contentId });
+    return json(201, { id, name, contentType, size: content.byteLength, isInline });
+  }
+
+  private createUploadSession(messageId: string, body: Record<string, unknown>): Response {
+    if (!this.existing(messageId)) {
+      return failure(404, 'ErrorItemNotFound', 'The message does not exist');
+    }
+    const item = body.AttachmentItem as {
+      attachmentType?: string;
+      name?: string;
+      size?: number;
+      isInline?: boolean;
+      contentId?: string;
+    };
+    if (item?.attachmentType !== 'file' || typeof item.size !== 'number' || !item.name) {
+      return failure(400, 'Test', 'The upload session needs a file with name and size');
+    }
+    const key = `session-${this.nextId++}`;
+    this.uploads.set(key, {
+      messageId,
+      name: item.name,
+      contentType: String((item as { contentType?: string }).contentType ?? ''),
+      size: item.size,
+      isInline: item.isInline === true,
+      contentId: item.contentId,
+      parts: [],
+      received: 0,
+    });
+    return json(201, {
+      uploadUrl: `${UPLOAD_ORIGIN}/${key}?authtoken=x`,
+      nextExpectedRanges: ['0-'],
+    });
+  }
+
+  // One part of a large file, as the upload address of Graph takes it: no token, the range in a
+  // header, the parts in order. The last one makes the attachment.
+  private uploadPart(path: string, headers: Record<string, string>, content: Uint8Array): Response {
+    if (headers.Authorization) return failure(401, 'Test', 'An upload carries no token');
+    const session = this.uploads.get(path.slice(1));
+    if (!session) return failure(404, 'ItemNotFound', 'The upload session does not exist');
+    const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(headers['Content-Range'] ?? '');
+    const [start, end, total] = range ? range.slice(1).map(Number) : [];
+    if (
+      start !== session.received ||
+      total !== session.size ||
+      end! - start! + 1 !== content.length
+    ) {
+      return failure(416, 'InvalidRange', 'The range does not continue the upload');
+    }
+    if (content.length >= 4 * 1024 * 1024) return failure(413, 'Test', 'The part is too large');
+    session.parts.push(Uint8Array.from(content));
+    session.received += content.length;
+    if (session.received < session.size) {
+      return json(200, { nextExpectedRanges: [`${session.received}-`] });
+    }
+    this.uploads.delete(path.slice(1));
+    const id = this.addAttachment(session.messageId, {
+      name: session.name,
+      contentType: session.contentType || 'application/octet-stream',
+      content: Uint8Array.from(Buffer.concat(session.parts)),
+      isInline: session.isInline,
+      contentId: session.contentId,
+    });
+    // The older Outlook API names the new attachment with an ID of its own.
+    const location = `https://outlook.office.com/api/v2.0/Users('me')/Messages('${session.messageId}')/Attachments('rest-${id}')`;
+    return new Response(null, { status: 201, headers: { Location: location } });
+  }
+
+  private removeAttachment(messageId: string, attachmentId: string): Response {
+    const list = this.attachmentsOf(messageId);
+    if (!list.some((entry) => entry.id === attachmentId)) {
+      return failure(404, 'ErrorItemNotFound', 'The attachment does not exist');
+    }
+    this.attachments.set(
+      messageId,
+      list.filter((entry) => entry.id !== attachmentId),
+    );
+    this.attachmentsChanged(messageId);
+    return new Response(null, { status: 204 });
   }
 
   // Sets what the app may change about a message. Anything else is refused, as a mistake.

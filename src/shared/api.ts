@@ -113,13 +113,44 @@ export interface Draft extends DraftContent {
   sourceId: number | null;
   // Why the provider refused to send it the last time, until the user sends it again.
   sendError: string | null;
+  attachments: DraftAttachment[];
+  // The pictures the text shows, by the content ID its "cid:" addresses name.
+  inlineImages: InlineImage[];
+}
+
+// A file attached to a draft. Uploading: it waits for the provider, also while offline.
+// Refused: the provider would not take it, and error says why.
+export interface DraftAttachment {
+  id: number;
+  name: string;
+  contentType: string;
+  size: number;
+  state: 'ready' | 'uploading' | 'refused';
+  error: string | null;
+}
+
+// A file the user adds to a draft.
+export interface NewFile {
+  name: string;
+  contentType: string;
+  content: Uint8Array;
 }
 
 export const MAX_RECIPIENTS = 500;
+// The largest file Microsoft takes as an attachment.
+export const MAX_ATTACHMENT_SIZE = 150 * 1024 * 1024;
+export const MAX_FILES_AT_ONCE = 100;
+// Pictures in the text are shown while writing, so they are kept smaller. A larger one is
+// attached as a file.
+export const MAX_PICTURE_SIZE = 25 * 1024 * 1024;
+// The kinds of pictures mail programs show inside a text.
+export const PICTURE_TYPES = /^image\/(png|jpeg|gif|webp|bmp)$/i;
+// A content ID made here: letters, digits and a few signs, so it needs no escaping in "cid:".
+export const CONTENT_ID = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,99}$/;
 
-// Why a draft was not sent: nobody to send it to, an entry that is not an address, or the
-// draft is gone or already being sent.
-export type SendRefusal = 'noRecipients' | 'invalidAddress' | 'gone';
+// Why a draft was not sent: nobody to send it to, an entry that is not an address, an attachment
+// the provider would not take, or the draft is gone or already being sent.
+export type SendRefusal = 'noRecipients' | 'invalidAddress' | 'attachmentRefused' | 'gone';
 export const MAX_DRAFT_TEXT = 2_000_000;
 
 // Which part of an inbox is shown: its Focused or its Other tab. Other folders use 'all'.
@@ -254,6 +285,20 @@ export type CoreRequests = {
   'drafts.close': { params: { id: number; content?: DraftContent }; result: undefined };
   // Throws a draft away: to Deleted Items, or for good when the provider never had it.
   'drafts.discard': { params: { id: number }; result: undefined };
+  // Attaches files to a draft, or removes one. They reach the provider in the background. The
+  // result is the list of attachments after the change, or null when there is no such draft.
+  'drafts.attach': { params: { id: number; files: NewFile[] }; result: DraftAttachment[] | null };
+  'drafts.removeAttachment': {
+    params: { id: number; attachmentId: number };
+    result: DraftAttachment[] | null;
+  };
+  'drafts.attachments': { params: { id: number }; result: DraftAttachment[] | null };
+  // A picture for the text, which shows it by "cid:" and the content ID. False when there is
+  // no such draft to change, or the ID is taken.
+  'drafts.addPicture': {
+    params: { id: number; contentId: string; file: NewFile };
+    result: boolean;
+  };
   // Saves what the editor has and sends the draft. It waits in the Outbox until the provider
   // took it. Refused here when nobody would get it or an address is not one: then it stays a
   // draft and the result says why.

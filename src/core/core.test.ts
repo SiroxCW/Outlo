@@ -199,6 +199,73 @@ describe('core', () => {
     });
   });
 
+  it('attaches files to a draft within the limits, and tells the UI', async () => {
+    const { client, raw, inbox, events } = await startSeeded();
+    const id = (await client.request('drafts.create', {
+      kind: 'new',
+      accountId: inbox.accountId,
+    }))!;
+    events.length = 0;
+    const content = new Uint8Array([1, 2]);
+    const list = await client.request('drafts.attach', {
+      id,
+      files: [{ name: ' notes.txt ', contentType: '', content }],
+    });
+    expect(list).toEqual([
+      {
+        id: expect.any(Number),
+        name: 'notes.txt',
+        contentType: 'application/octet-stream',
+        size: 2,
+        state: 'ready',
+        error: null,
+      },
+    ]);
+    await settle();
+    expect(events.map((event) => event.type)).toContain('messages.changed');
+    expect(await client.request('drafts.attachments', { id })).toEqual(list);
+
+    const many = Array.from({ length: 101 }, () => ({ name: 'x', contentType: '', content }));
+    await expect(raw('drafts.attach', { id, files: many })).rejects.toThrow(/at most 100/);
+    const text = [{ name: 'x', contentType: '', content: 'not bytes' }];
+    await expect(raw('drafts.attach', { id, files: text })).rejects.toThrow(
+      /files\[0\]\.content must be at most/,
+    );
+    const long = [{ name: 'x'.repeat(256), contentType: '', content }];
+    await expect(raw('drafts.attach', { id, files: long })).rejects.toThrow(
+      /files\[0\]\.name must be/,
+    );
+
+    const removed = { id, attachmentId: list![0]!.id };
+    expect(await client.request('drafts.removeAttachment', removed)).toEqual([]);
+    expect(await client.request('drafts.attachments', { id: id + 9_999_999 })).toBeNull();
+    expect(await client.request('drafts.attach', { id: id + 9_999_999, files: [] })).toBeNull();
+  });
+
+  it('takes a picture for the text of a draft, with a content ID that needs no escaping', async () => {
+    const { client, raw, inbox } = await startSeeded();
+    const id = (await client.request('drafts.create', {
+      kind: 'new',
+      accountId: inbox.accountId,
+    }))!;
+    const file = { name: 'shot.png', contentType: 'image/png', content: new Uint8Array([1]) };
+    expect(await client.request('drafts.addPicture', { id, contentId: 'pic-1', file })).toBe(true);
+    expect(await client.request('drafts.addPicture', { id, contentId: 'pic-1', file })).toBe(false);
+    await expect(raw('drafts.addPicture', { id, contentId: 'a"b', file })).rejects.toThrow(
+      /contentId has signs/,
+    );
+    const document = { ...file, contentType: 'application/pdf' };
+    await expect(
+      raw('drafts.addPicture', { id, contentId: 'pic-2', file: document }),
+    ).rejects.toThrow(/must be a picture/);
+    const draft = (await client.request('drafts.open', { id }))!;
+    const text = '<p><img src="cid:pic-1"></p>';
+    await client.request('drafts.save', { id, content: { ...draft, text } });
+    expect((await client.request('drafts.open', { id }))!.inlineImages).toEqual([
+      { contentId: 'pic-1', dataUrl: 'data:image/png;base64,AQ==' },
+    ]);
+  });
+
   it('marks a message as read, updates the counter and tells the UI', async () => {
     const { client, inbox, events } = await startSeeded();
     const page = await client.request('messages.list', {
@@ -471,6 +538,40 @@ describe('mail sync', () => {
       { accountId: id, state: 'idle', message: null },
     ]);
     expect(JSON.stringify(events)).not.toContain('secret-token');
+  });
+
+  it('does not send a draft with a file the provider refused', async () => {
+    const { graph, client, host, waitFor } = await startWithGraph();
+    graph.addFolder('Drafts', { wellKnown: 'drafts' });
+    graph.intercept = (url, method) =>
+      method === 'POST' && url.pathname.endsWith('/attachments')
+        ? new Response(JSON.stringify({ error: { code: 'ErrorQuotaExceeded', message: 'Full' } }), {
+            status: 400,
+          })
+        : undefined;
+    const { id: accountId } = await host.request('accounts.add', account);
+    await waitFor('idle');
+    const id = (await client.request('drafts.create', { kind: 'new', accountId }))!;
+    const content = new Uint8Array([1]);
+    await client.request('drafts.attach', {
+      id,
+      files: [{ name: 'big.bin', contentType: '', content }],
+    });
+    for (let tries = 0; tries < 200; tries++) {
+      const [file] = (await client.request('drafts.attachments', { id }))!;
+      if (file?.state === 'refused') break;
+      await settle();
+    }
+    expect(await client.request('drafts.attachments', { id })).toMatchObject([
+      { name: 'big.bin', state: 'refused', error: 'Full' },
+    ]);
+    const to = [{ name: '', address: 'b@c.example' }];
+    const draft = { to, cc: [], bcc: [], subject: 'Files', text: '<p>Here</p>' };
+    expect(await client.request('drafts.send', { id, content: draft })).toEqual({
+      status: 'refused',
+      reason: 'attachmentRefused',
+    });
+    expect(graph.sent).toEqual([]);
   });
 
   it('opens a synced message without inventing a text for it', async () => {

@@ -5,6 +5,7 @@ import type {
   Attachment,
   ConversationSummary,
   Draft,
+  DraftAttachment,
   DraftContent,
   DraftKind,
   Folder,
@@ -20,10 +21,11 @@ import type {
   MessagePage,
   MessageSort,
   MessageSummary,
+  NewFile,
   ResponseKind,
   SortField,
 } from '@shared/api';
-import { MAX_CONVERSATION_SIZE } from '@shared/api';
+import { MAX_CONVERSATION_SIZE, PICTURE_TYPES } from '@shared/api';
 import { transaction, type Database } from '../db/database';
 import type { RemoteMessage } from '../graph/mapping';
 import {
@@ -42,7 +44,7 @@ type Row = Record<string, unknown>;
 const IMPORTANCE: Importance[] = ['low', 'normal', 'high'];
 
 // Picture types that are shown inside the text of a message. No SVG: it can carry scripts.
-export const INLINE_IMAGE_TYPES = /^image\/(png|jpeg|gif|webp|bmp)$/i;
+export const INLINE_IMAGE_TYPES = PICTURE_TYPES;
 
 // Changes the user can make to a message. Read and flag set a column, a move sets the folder.
 export type OperationKind = 'read' | 'flag' | 'move';
@@ -138,8 +140,16 @@ export interface Operation {
   attempts: number;
 }
 
-// A draft the provider does not have as it is here: a newer version, or the wish to send it.
-const DRAFT_DUE = '(d.version > d.saved_version OR d.send_requested_at IS NOT NULL)';
+// An attachment change that waits for the provider: a file to upload, one to remove there, or,
+// once the provider has made a forward, the attachments it brought to compare with.
+const ATTACHMENT_DUE = `(a.pending = 'upload' OR (a.pending = 'remove' AND a.remote_id IS NOT NULL)
+  OR (a.pending IN ('inherited', 'remove') AND a.remote_id IS NULL
+    AND (SELECT remote_id FROM messages WHERE id = a.message_id) IS NOT NULL))`;
+
+// A draft the provider does not have as it is here: a newer version, an attachment change, or
+// the wish to send it.
+const DRAFT_DUE = `(d.version > d.saved_version OR d.send_requested_at IS NOT NULL
+  OR EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = d.message_id AND ${ATTACHMENT_DUE}))`;
 
 // A draft as it goes to the provider.
 export interface DraftToSend {
@@ -159,7 +169,28 @@ export interface DraftToSend {
   cc: Address[];
   bcc: Address[];
   html: string;
+  // Attachment changes the provider does not have yet. It is not sent before it has them.
+  attachmentsDue: boolean;
+  // An attachment the provider would not take. The draft is not sent with it.
+  refused: { name: string; error: string } | null;
 }
+
+// The next attachment change for the provider: compare the attachments of a forward it made,
+// remove one there, or upload one, in parts when it is large.
+export type AttachmentChange =
+  | { kind: 'compare' }
+  | { kind: 'remove'; id: number; remoteId: string }
+  | {
+      kind: 'upload';
+      id: number;
+      name: string;
+      contentType: string;
+      size: number;
+      uploadUrl: string | null;
+      offset: number;
+      // Set for a picture of the text, which the text shows by this ID.
+      contentId: string | null;
+    };
 
 // What is needed to fetch an attachment from its provider or to write it to a file.
 export interface StoredAttachment {
@@ -228,6 +259,30 @@ function toOperation(row: Row): Operation {
     before: known(data.before),
     attempts: row.attempts as number,
   };
+}
+
+// A picture of a text, for showing it: only kinds every mail program shows inside a text.
+function toInlineImage(row: Row): InlineImage | null {
+  const type = row.content_type as string;
+  if (!row.content || !row.content_id || !INLINE_IMAGE_TYPES.test(type)) return null;
+  const base64 = Buffer.from(row.content as Uint8Array).toString('base64');
+  return {
+    contentId: row.content_id as string,
+    dataUrl: `data:${type.toLowerCase()};base64,${base64}`,
+  };
+}
+
+// The content IDs a text shows pictures by, in "cid:" addresses.
+function usedContentIds(html: string): Set<string> {
+  const used = new Set<string>();
+  for (const match of html.matchAll(/\bsrc\s*=\s*["']?cid:([^"'\s>]+)/gi)) {
+    try {
+      used.add(decodeURIComponent(match[1]!));
+    } catch {
+      used.add(match[1]!);
+    }
+  }
+  return used;
 }
 
 function toAttachment(row: Row): Attachment {
@@ -517,21 +572,14 @@ export class MailStore {
       row.content === null
         ? null
         : { contentType: row.content_type as 'html' | 'text', content: row.content as string };
+    // Only pictures inside the text are read with their content. A file attached here can be large.
     const rows = this.sql(
-      `SELECT a.*, c.content FROM attachments a
-       LEFT JOIN attachment_contents c ON c.attachment_id = a.id
-       WHERE a.message_id = ? ORDER BY a.id`,
+      `SELECT a.*, CASE WHEN a.content_id IS NOT NULL THEN c.content END AS content
+       FROM attachments a LEFT JOIN attachment_contents c ON c.attachment_id = a.id
+       WHERE a.message_id = ? AND coalesce(a.pending, '') NOT IN ('remove', 'unused')
+       ORDER BY a.id`,
     ).all(id);
-    const inlineImages: InlineImage[] = [];
-    for (const entry of rows) {
-      const type = entry.content_type as string;
-      if (!entry.content || !entry.content_id || !INLINE_IMAGE_TYPES.test(type)) continue;
-      const base64 = Buffer.from(entry.content as Uint8Array).toString('base64');
-      inlineImages.push({
-        contentId: entry.content_id as string,
-        dataUrl: `data:${type.toLowerCase()};base64,${base64}`,
-      });
-    }
+    const inlineImages = rows.map(toInlineImage).filter((image) => image !== null);
     return {
       ...toSummary(row),
       cc: JSON.parse(row.cc_recipients as string) as Address[],
@@ -602,12 +650,19 @@ export class MailStore {
 
   getAttachment(id: number): StoredAttachment | null {
     const row = this.sql(
-      `SELECT a.name, a.content_type, a.size, a.remote_id, m.account_id,
-         m.remote_id AS message_remote_id, c.content
+      `SELECT a.name, a.content_type, a.size, a.remote_id, a.pending, m.account_id,
+         m.remote_id AS message_remote_id, c.content,
+         (SELECT s.id FROM drafts d JOIN attachments s ON s.message_id = d.source_id
+          WHERE d.message_id = a.message_id AND s.name = a.name AND s.size = a.size
+            AND s.is_inline = 0 ORDER BY s.id LIMIT 1) AS source_attachment_id
        FROM attachments a JOIN messages m ON m.id = a.message_id
        LEFT JOIN attachment_contents c ON c.attachment_id = a.id WHERE a.id = ?`,
     ).get(id);
     if (!row) return null;
+    // A file of a forward that the provider has not made yet is the one of the forwarded message.
+    if (row.pending === 'inherited' && row.source_attachment_id !== null) {
+      return this.getAttachment(row.source_attachment_id as number);
+    }
     return {
       name: row.name as string,
       contentType: row.content_type as string,
@@ -1002,6 +1057,16 @@ export class MailStore {
          VALUES (?, ?, ?, ?, ?)`,
       ).run(id, request.kind, source?.id ?? null, sourceRemoteId, quote);
       this.writeDraftBody(id, '', quote);
+      // A forward takes the files along. The provider adds them when it makes the draft.
+      if (source && request.kind === 'forward') {
+        this.sql(
+          `INSERT INTO attachments (message_id, name, content_type, size, is_inline, pending)
+           SELECT ?, name, content_type, size, 0, 'inherited' FROM attachments
+           WHERE message_id = ? AND is_inline = 0 AND coalesce(pending, '') <> 'remove'
+           ORDER BY id`,
+        ).run(id, source.id);
+        this.updateHasAttachments(id);
+      }
       this.addCounts(folder.id as number, 1, 0);
       return { id, folderIds: this.threadFolders(id) };
     });
@@ -1027,7 +1092,183 @@ export class MailStore {
       quote: row.quote as string,
       sourceId: row.source_id as number | null,
       sendError: row.send_error as string | null,
+      attachments: this.draftAttachments(id),
+      inlineImages: this.sql(
+        `SELECT a.content_id, a.content_type, c.content FROM attachments a
+         JOIN attachment_contents c ON c.attachment_id = a.id
+         WHERE a.message_id = ? AND a.is_inline = 1 AND a.content_id IS NOT NULL
+           AND coalesce(a.pending, '') NOT IN ('remove', 'unused') ORDER BY a.id`,
+      )
+        .all(id)
+        .map(toInlineImage)
+        .filter((image) => image !== null),
     };
+  }
+
+  draftExists(id: number): boolean {
+    return this.sql('SELECT 1 FROM drafts WHERE message_id = ?').get(id) !== undefined;
+  }
+
+  // A picture for the text of a draft, which shows it by "cid:" and the content ID. Like a file,
+  // it is kept here until the provider has it, and the demo keeps it as it is. Returns the
+  // folder of the draft, or null when there is no such draft to change or the ID is taken.
+  addPicture(id: number, contentId: string, file: NewFile): number[] | null {
+    return this.transaction(() => {
+      const row = this.sql(
+        `SELECT m.folder_id, a.provider FROM drafts d JOIN messages m ON m.id = d.message_id
+         JOIN accounts a ON a.id = m.account_id
+         WHERE d.message_id = ? AND d.send_requested_at IS NULL`,
+      ).get(id);
+      if (!row) return null;
+      const taken = this.sql('SELECT 1 FROM attachments WHERE message_id = ? AND content_id = ?');
+      if (taken.get(id, contentId)) return null;
+      const result = this.sql(
+        `INSERT INTO attachments (message_id, name, content_type, size, is_inline, content_id,
+           pending) VALUES (?, ?, ?, ?, 1, ?, ?)`,
+      ).run(
+        id,
+        file.name,
+        file.contentType,
+        file.content.length,
+        contentId,
+        row.provider === 'demo' ? null : 'upload',
+      );
+      this.sql('INSERT INTO attachment_contents (attachment_id, content) VALUES (?, ?)').run(
+        Number(result.lastInsertRowid),
+        file.content,
+      );
+      this.sql('UPDATE drafts SET attempts = 0, next_attempt_at = 0 WHERE message_id = ?').run(id);
+      return [row.folder_id as number];
+    });
+  }
+
+  // The pictures of a draft follow its text. One that left the text is kept here, so undo
+  // brings it back, but the provider does not get it, or loses it. One that came back goes
+  // there again.
+  private matchPictures(id: number, html: string): void {
+    const used = usedContentIds(html);
+    const rows = this.sql(
+      `SELECT a.id, a.content_id, a.remote_id, a.pending, p.provider,
+         EXISTS (SELECT 1 FROM attachment_contents WHERE attachment_id = a.id) AS kept
+       FROM attachments a JOIN messages m ON m.id = a.message_id
+       JOIN accounts p ON p.id = m.account_id
+       WHERE a.message_id = ? AND a.is_inline = 1 AND a.content_id IS NOT NULL`,
+    ).all(id);
+    const set = this.sql(
+      `UPDATE attachments SET pending = ?, error = NULL, upload_url = NULL, upload_offset = 0
+       WHERE id = ?`,
+    );
+    for (const row of rows) {
+      const pending = row.pending as string | null;
+      let next = pending;
+      if (used.has(row.content_id as string)) {
+        if (pending === 'unused') next = row.provider === 'demo' ? null : 'upload';
+        else if (pending === 'remove') next = null;
+      } else if (pending === 'upload' || pending === 'refused') {
+        next = 'unused';
+      } else if (pending === null) {
+        if (row.remote_id !== null) next = 'remove';
+        else if (row.kept) next = 'unused';
+      }
+      if (next !== pending) set.run(next, row.id as number);
+    }
+  }
+
+  // The files of a draft as the editor shows them. Pictures inside the text are not among them.
+  draftAttachments(id: number): DraftAttachment[] {
+    return this.sql(
+      `SELECT id, name, content_type, size, pending, error FROM attachments
+       WHERE message_id = ? AND is_inline = 0 AND coalesce(pending, '') <> 'remove' ORDER BY id`,
+    )
+      .all(id)
+      .map((row) => ({
+        id: row.id as number,
+        name: row.name as string,
+        contentType: row.content_type as string,
+        size: row.size as number,
+        state:
+          row.pending === 'upload' ? 'uploading' : row.pending === 'refused' ? 'refused' : 'ready',
+        error: row.error as string | null,
+      }));
+  }
+
+  // Attaches files to a draft. They are kept here until the provider has them. The demo has
+  // no provider: its files are kept as they are. Null when there is no such draft to change.
+  addAttachments(
+    id: number,
+    files: NewFile[],
+  ): { attachments: DraftAttachment[]; folderIds: number[] } | null {
+    return this.transaction(() => {
+      const row = this.sql(
+        `SELECT m.folder_id, a.provider FROM drafts d JOIN messages m ON m.id = d.message_id
+         JOIN accounts a ON a.id = m.account_id
+         WHERE d.message_id = ? AND d.send_requested_at IS NULL`,
+      ).get(id);
+      if (!row) return null;
+      const insert = this.sql(
+        `INSERT INTO attachments (message_id, name, content_type, size, is_inline, pending)
+         VALUES (?, ?, ?, ?, 0, ?)`,
+      );
+      const keep = this.sql(
+        'INSERT INTO attachment_contents (attachment_id, content) VALUES (?, ?)',
+      );
+      for (const file of files) {
+        const pending = row.provider === 'demo' ? null : 'upload';
+        const result = insert.run(id, file.name, file.contentType, file.content.length, pending);
+        keep.run(Number(result.lastInsertRowid), file.content);
+      }
+      this.draftChanged(id);
+      return { attachments: this.draftAttachments(id), folderIds: [row.folder_id as number] };
+    });
+  }
+
+  // Removes a file from a draft. One the provider has, or will bring with a forward, is
+  // removed there too.
+  removeAttachment(
+    id: number,
+    attachmentId: number,
+  ): { attachments: DraftAttachment[]; folderIds: number[] } | null {
+    return this.transaction(() => {
+      const draft = this.sql(
+        `SELECT m.folder_id FROM drafts d JOIN messages m ON m.id = d.message_id
+         WHERE d.message_id = ? AND d.send_requested_at IS NULL`,
+      ).get(id);
+      if (!draft) return null;
+      // Pictures leave with the text, not here.
+      const row = this.sql(
+        'SELECT remote_id, pending FROM attachments WHERE id = ? AND message_id = ? AND is_inline = 0',
+      ).get(attachmentId, id);
+      if (row && row.pending !== 'remove') {
+        if (row.remote_id === null && row.pending !== 'inherited') {
+          this.sql('DELETE FROM attachments WHERE id = ?').run(attachmentId);
+        } else {
+          this.sql(
+            `UPDATE attachments SET pending = 'remove', upload_url = NULL, upload_offset = 0
+             WHERE id = ?`,
+          ).run(attachmentId);
+        }
+        this.draftChanged(id);
+      }
+      return { attachments: this.draftAttachments(id), folderIds: [draft.folder_id as number] };
+    });
+  }
+
+  // The files changed: the draft is a new version, and the list shows whether it has files.
+  private draftChanged(id: number): void {
+    this.sql(
+      `UPDATE drafts SET version = version + 1, attempts = 0, next_attempt_at = 0
+       WHERE message_id = ?`,
+    ).run(id);
+    this.updateHasAttachments(id);
+  }
+
+  private updateHasAttachments(id: number): void {
+    this.sql(
+      `UPDATE messages SET has_attachments = EXISTS (SELECT 1 FROM attachments
+         WHERE message_id = ?1 AND is_inline = 0
+           AND coalesce(pending, '') NOT IN ('remove', 'refused'))
+       WHERE id = ?1`,
+    ).run(id);
   }
 
   // A draft opens in the editor. One written elsewhere is taken from its text: what the user
@@ -1102,6 +1343,7 @@ export class MailStore {
            next_attempt_at = 0 WHERE message_id = ?`,
       ).run(content.text, bcc, id);
       this.writeDraftBody(id, content.text, quote);
+      if (row.text !== content.text) this.matchPictures(id, content.text + quote);
       return [row.folder_id as number];
     });
   }
@@ -1156,6 +1398,15 @@ export class MailStore {
         return folderIds;
       }
       this.sql('DELETE FROM drafts WHERE message_id = ?').run(id);
+      // The files stay as the provider has them.
+      this.sql(
+        `DELETE FROM attachments WHERE message_id = ? AND (pending IN ('upload', 'inherited',
+           'refused', 'unused') OR (pending = 'remove' AND remote_id IS NULL))`,
+      ).run(id);
+      this.sql(
+        "UPDATE attachments SET pending = NULL WHERE message_id = ? AND pending = 'remove'",
+      ).run(id);
+      this.updateHasAttachments(id);
       const deleted = this.sql("SELECT * FROM folders WHERE account_id = ? AND role = 'deleted'");
       const moved = this.moveRows([id], (accountId) => deleted.get(accountId), now);
       return [...new Set([...folderIds, ...moved])];
@@ -1206,6 +1457,10 @@ export class MailStore {
        FROM drafts d JOIN messages m ON m.id = d.message_id WHERE d.message_id = ?`,
     ).get(id);
     if (!row) return null;
+    const refused = this.sql(
+      `SELECT name, error FROM attachments WHERE message_id = ? AND pending = 'refused'
+       ORDER BY id LIMIT 1`,
+    ).get(id);
     return {
       messageId: id,
       accountId: row.account_id as number,
@@ -1222,7 +1477,167 @@ export class MailStore {
       cc: JSON.parse(row.cc_recipients as string) as Address[],
       bcc: JSON.parse(row.bcc_recipients as string) as Address[],
       html: draftHtml(row.text as string, row.quote as string),
+      attachmentsDue: this.nextAttachmentChange(id) !== null,
+      refused: refused ? { name: refused.name as string, error: refused.error as string } : null,
     };
+  }
+
+  // What comes next for the provider about the files of a draft, or null when it has them all.
+  // The attachments of a new forward are compared first, then removals go, then uploads.
+  nextAttachmentChange(messageId: number): AttachmentChange | null {
+    const rows = this.sql(
+      `SELECT a.id, a.remote_id, a.name, a.content_type, a.size, a.pending, a.upload_url,
+         a.upload_offset, a.is_inline, a.content_id FROM attachments a
+       WHERE a.message_id = ? AND ${ATTACHMENT_DUE} ORDER BY a.id`,
+    ).all(messageId);
+    if (rows.some((row) => row.remote_id === null && row.pending !== 'upload')) {
+      return { kind: 'compare' };
+    }
+    const removal = rows.find((row) => row.pending === 'remove');
+    if (removal) {
+      return { kind: 'remove', id: removal.id as number, remoteId: removal.remote_id as string };
+    }
+    const upload = rows[0];
+    if (!upload) return null;
+    return {
+      kind: 'upload',
+      id: upload.id as number,
+      name: upload.name as string,
+      contentType: upload.content_type as string,
+      size: upload.size as number,
+      uploadUrl: upload.upload_url as string | null,
+      offset: upload.upload_offset as number,
+      contentId: upload.is_inline === 1 ? (upload.content_id as string) : null,
+    };
+  }
+
+  // A part of a file waiting to be uploaded. Offset and length are in bytes.
+  readAttachmentPart(id: number, offset: number, length: number): Uint8Array {
+    const row = this.sql(
+      'SELECT substr(content, ?, ?) AS part FROM attachment_contents WHERE attachment_id = ?',
+    ).get(offset + 1, length, id);
+    return (row?.part as Uint8Array | undefined) ?? new Uint8Array();
+  }
+
+  uploadStarted(id: number, uploadUrl: string): void {
+    this.sql('UPDATE attachments SET upload_url = ?, upload_offset = 0 WHERE id = ?').run(
+      uploadUrl,
+      id,
+    );
+  }
+
+  uploadProgressed(id: number, offset: number): void {
+    this.sql('UPDATE attachments SET upload_offset = ? WHERE id = ?').run(offset, id);
+  }
+
+  // The place of an upload expired. It starts again from the beginning.
+  uploadLost(id: number): void {
+    this.sql('UPDATE attachments SET upload_url = NULL, upload_offset = 0 WHERE id = ?').run(id);
+  }
+
+  // The IDs at the provider of the files of a message that are known here.
+  knownAttachmentIds(messageId: number): string[] {
+    return this.sql(
+      'SELECT remote_id FROM attachments WHERE message_id = ? AND remote_id IS NOT NULL',
+    )
+      .all(messageId)
+      .map((row) => row.remote_id as string);
+  }
+
+  // The provider has the file now. Returns the folder of its message, whose list shows it.
+  attachmentUploaded(id: number, remoteId: string): number[] {
+    return this.transaction(() => {
+      const row = this.sql(
+        `UPDATE attachments SET remote_id = ?, pending = NULL, upload_url = NULL,
+           upload_offset = 0 WHERE id = ? AND pending = 'upload'
+         RETURNING message_id, (SELECT folder_id FROM messages WHERE id = message_id) AS folder_id`,
+      ).get(remoteId, id);
+      if (!row) return [];
+      // The text may have been fetched meanwhile, with the new file in its list.
+      this.sql('DELETE FROM attachments WHERE message_id = ? AND remote_id = ? AND id <> ?').run(
+        row.message_id as number,
+        remoteId,
+        id,
+      );
+      return [row.folder_id as number];
+    });
+  }
+
+  // The provider removed the file, or does not have it any more. A picture kept here stays for
+  // undo, or goes up again if it came back to the text meanwhile.
+  attachmentRemoved(id: number): void {
+    this.sql(
+      `UPDATE attachments SET remote_id = NULL,
+         pending = CASE WHEN pending = 'remove' THEN 'unused' ELSE 'upload' END
+       WHERE id = ? AND is_inline = 1
+         AND EXISTS (SELECT 1 FROM attachment_contents WHERE attachment_id = attachments.id)`,
+    ).run(id);
+    this.sql("DELETE FROM attachments WHERE id = ? AND pending = 'remove'").run(id);
+  }
+
+  // The provider will not take the file. It stays in the draft with the reason, and the draft is
+  // not sent with it. Returns the folder of its message.
+  attachmentRefused(id: number, error: string): number[] {
+    return this.transaction(() => {
+      const row = this.sql(
+        `UPDATE attachments SET pending = 'refused', error = ?, upload_url = NULL,
+           upload_offset = 0 WHERE id = ? AND pending = 'upload'
+         RETURNING message_id, (SELECT folder_id FROM messages WHERE id = message_id) AS folder_id`,
+      ).get(error, id);
+      if (!row) return [];
+      this.updateHasAttachments(row.message_id as number);
+      return [row.folder_id as number];
+    });
+  }
+
+  // The provider made a forward with the files of the message it forwards. They take the place
+  // of the ones shown meanwhile, found by name and size, and one the user removed meanwhile is
+  // removed there too. What the provider did not bring is not part of the draft. Returns the
+  // folder of the draft.
+  forwardAttachmentsArrived(messageId: number, found: NewAttachment[]): number[] {
+    return this.transaction(() => {
+      // Ones the sync may have brought in with the text meanwhile are compared again.
+      this.sql('DELETE FROM attachments WHERE message_id = ? AND pending IS NULL').run(messageId);
+      const waiting = this.sql(
+        `SELECT id, name, size FROM attachments WHERE message_id = ? AND remote_id IS NULL
+           AND pending IN ('inherited', 'remove') ORDER BY id`,
+      ).all(messageId);
+      const insert = this.sql(
+        `INSERT INTO attachments (message_id, remote_id, name, content_type, size, is_inline,
+           content_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const take = this.sql(
+        `UPDATE attachments SET remote_id = ?,
+           pending = CASE WHEN pending = 'remove' THEN 'remove' END WHERE id = ?`,
+      );
+      for (const entry of found) {
+        if (!entry.remoteId) continue;
+        const index = entry.isInline
+          ? -1
+          : waiting.findIndex((row) => row.name === entry.name && row.size === entry.size);
+        if (index >= 0) {
+          take.run(entry.remoteId, waiting[index]!.id as number);
+          waiting.splice(index, 1);
+          continue;
+        }
+        insert.run(
+          messageId,
+          entry.remoteId,
+          entry.name,
+          entry.contentType,
+          entry.size,
+          entry.isInline ? 1 : 0,
+          entry.contentId ?? null,
+        );
+      }
+      this.sql(
+        `DELETE FROM attachments WHERE message_id = ? AND remote_id IS NULL
+           AND pending IN ('inherited', 'remove')`,
+      ).run(messageId);
+      this.updateHasAttachments(messageId);
+      const folder = this.sql('SELECT folder_id FROM messages WHERE id = ?').get(messageId);
+      return folder ? [folder.folder_id as number] : [];
+    });
   }
 
   hasDraftsToSend(accountId: number): boolean {
@@ -1296,8 +1711,42 @@ export class MailStore {
   // The provider has the draft no more: it was sent or deleted elsewhere while the user wrote
   // here. It is made again, so the text is not lost.
   draftGone(messageId: number): void {
-    this.sql('UPDATE messages SET remote_id = NULL WHERE id = ?').run(messageId);
-    this.sql('UPDATE drafts SET send_attempted = 0 WHERE message_id = ?').run(messageId);
+    this.transaction(() => {
+      this.sql('UPDATE messages SET remote_id = NULL WHERE id = ?').run(messageId);
+      this.sql('UPDATE drafts SET send_attempted = 0 WHERE message_id = ?').run(messageId);
+      // Files kept here go up again. A forward brings the files of its message again. Others
+      // the provider had are lost with the draft there.
+      const forward = this.sql(
+        "SELECT 1 FROM drafts WHERE message_id = ? AND kind = 'forward' AND source_remote_id IS NOT NULL",
+      ).get(messageId);
+      this.sql(
+        `DELETE FROM attachments WHERE message_id = ? AND is_inline = 0 AND remote_id IS NOT NULL
+           AND (pending = 'remove' OR (pending IS NULL AND ? = 0 AND NOT EXISTS
+             (SELECT 1 FROM attachment_contents WHERE attachment_id = attachments.id)))`,
+      ).run(messageId, forward ? 1 : 0);
+      // Pictures kept here go up again; those that left the text stay for undo. The provider
+      // makes its copies of the quote's pictures again with an answer or forward.
+      this.sql(
+        `DELETE FROM attachments WHERE message_id = ? AND is_inline = 1 AND NOT EXISTS
+           (SELECT 1 FROM attachment_contents WHERE attachment_id = attachments.id)`,
+      ).run(messageId);
+      this.sql(
+        `UPDATE attachments SET remote_id = NULL, upload_url = NULL, upload_offset = 0,
+           pending = CASE WHEN pending IN ('remove', 'unused') THEN 'unused'
+             WHEN pending = 'refused' THEN 'refused' ELSE 'upload' END
+         WHERE message_id = ? AND is_inline = 1`,
+      ).run(messageId);
+      this.sql(
+        `UPDATE attachments SET remote_id = NULL, upload_url = NULL, upload_offset = 0,
+           pending = CASE
+             WHEN EXISTS (SELECT 1 FROM attachment_contents WHERE attachment_id = attachments.id)
+               AND coalesce(pending, '') <> 'refused' THEN 'upload'
+             WHEN pending IS NULL THEN 'inherited'
+             ELSE pending END
+         WHERE message_id = ? AND is_inline = 0`,
+      ).run(messageId);
+      this.updateHasAttachments(messageId);
+    });
   }
 
   // The message a draft answers is gone at the provider. The draft is made as a message of its own.
@@ -1355,12 +1804,33 @@ export class MailStore {
   // the message goes there here as well. Returns the folders whose content changed.
   draftSent(messageId: number, now = Date.now()): number[] {
     return this.transaction(() => {
+      // Without a provider, the files of a forward are still those of the forwarded message.
+      // They are copied, so they open from the sent message too.
+      this.sql(
+        `INSERT OR IGNORE INTO attachment_contents (attachment_id, content)
+         SELECT a.id, c.content FROM attachments a JOIN drafts d ON d.message_id = a.message_id
+         JOIN attachments s ON s.message_id = d.source_id AND s.name = a.name AND s.size = a.size
+           AND s.is_inline = 0
+         JOIN attachment_contents c ON c.attachment_id = s.id
+         WHERE a.message_id = ? AND a.pending = 'inherited' AND a.remote_id IS NULL`,
+      ).run(messageId);
       const row = this.sql(
         `DELETE FROM drafts WHERE message_id = ? RETURNING
            (SELECT account_id FROM messages WHERE id = message_id) AS account_id`,
       ).get(messageId);
       if (!row) return [];
       this.sql('UPDATE messages SET is_draft = 0 WHERE id = ?').run(messageId);
+      // Files the provider has are fetched from there when opened, like those of other mail.
+      this.sql(
+        `DELETE FROM attachment_contents WHERE attachment_id IN (SELECT id FROM attachments
+           WHERE message_id = ? AND remote_id IS NOT NULL AND is_inline = 0)`,
+      ).run(messageId);
+      this.sql(
+        "DELETE FROM attachments WHERE message_id = ? AND pending IN ('remove', 'unused')",
+      ).run(messageId);
+      this.sql('UPDATE attachments SET pending = NULL, upload_url = NULL WHERE message_id = ?').run(
+        messageId,
+      );
       const folderIds = new Set(this.threadFolders(messageId));
       const sent = this.sql(
         "SELECT id, sync_round FROM folders WHERE account_id = ? AND role = 'sent'",
@@ -1686,9 +2156,10 @@ export class MailStore {
     removedIds: string[],
   ): number[] {
     const find = this.sql(
-      'SELECT id, folder_id, preview FROM messages WHERE account_id = ? AND remote_id = ?',
+      'SELECT id, folder_id, preview, is_draft FROM messages WHERE account_id = ? AND remote_id = ?',
     );
     const dropBody = this.sql('DELETE FROM message_bodies WHERE message_id = ?');
+    const met = this.sql('UPDATE messages SET sync_round = ? WHERE id = ? AND folder_id = ?');
     const thread = this.sql(
       `INSERT INTO threads (account_id, remote_id) VALUES (?, ?)
        ON CONFLICT (account_id, remote_id) WHERE remote_id IS NOT NULL
@@ -1733,6 +2204,14 @@ export class MailStore {
         // more in since the last version the provider has, or one that waits to be sent.
         const own = waiting.get(remoteId);
         if (own?.move || pending.has(remoteId)) continue;
+        const existing = find.get(accountId, remoteId);
+        // A sent message is never a draft again. A report that says so is older than what is
+        // known here, as while the provider still sends a large message that was sent here. The
+        // message was still met, should the folder be read from the start.
+        if (existing?.is_draft === 0 && reported.isDraft === true) {
+          met.run(round, existing.id as number, folderId);
+          continue;
+        }
         const read = own?.read?.value;
         const flagged = own?.flag?.value;
         const fields = {
@@ -1744,7 +2223,6 @@ export class MailStore {
           ? (thread.get(accountId, fields.conversationId)!.id as number)
           : null;
         const importance = fields.importance ? IMPORTANCE.indexOf(fields.importance) : null;
-        const existing = find.get(accountId, remoteId);
         if (existing) {
           // A new preview means the text changed, as with a draft. It is fetched again.
           if (fields.preview !== undefined && fields.preview !== existing.preview) {
@@ -1814,7 +2292,13 @@ export class MailStore {
            content = excluded.content`,
       ).run(messageId, body.contentType, body.content);
       this.indexBody(messageId, body);
-      this.sql('DELETE FROM attachments WHERE message_id = ?').run(messageId);
+      // A draft keeps the files that wait for the provider, and one removed here stays removed.
+      this.sql('DELETE FROM attachments WHERE message_id = ? AND pending IS NULL').run(messageId);
+      const known = new Set(
+        this.sql('SELECT remote_id FROM attachments WHERE message_id = ? AND remote_id IS NOT NULL')
+          .all(messageId)
+          .map((row) => row.remote_id as string),
+      );
       const insert = this.sql(
         `INSERT INTO attachments (message_id, remote_id, name, content_type, size, is_inline,
            content_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -1823,6 +2307,7 @@ export class MailStore {
         'INSERT INTO attachment_contents (attachment_id, content) VALUES (?, ?)',
       );
       for (const attachment of attachments) {
+        if (attachment.remoteId && known.has(attachment.remoteId)) continue;
         const result = insert.run(
           messageId,
           attachment.remoteId ?? null,

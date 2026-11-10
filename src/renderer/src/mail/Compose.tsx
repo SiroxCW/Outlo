@@ -27,10 +27,25 @@ import {
 } from '@fluentui/react-icons';
 import { EditorContent, useEditor, useEditorState, type Editor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
-import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
-import type { Draft, DraftContent, InlineImage, SendRefusal } from '@shared/api';
+import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactElement } from 'react';
+import {
+  MAX_ATTACHMENT_SIZE,
+  MAX_PICTURE_SIZE,
+  PICTURE_TYPES,
+  type Draft,
+  type DraftAttachment,
+  type DraftContent,
+  type InlineImage,
+  type NewFile,
+  type SendRefusal,
+} from '@shared/api';
+import { useCoreEvents } from '../core/events';
 import { t } from '../i18n';
 import { isValidAddress } from './addresses';
+import { clearActiveCompose, setActiveCompose, type ComposeActions } from './composeActions';
+import { DraftAttachments } from './DraftAttachments';
+import { Picture, takeOwnSource, textSerializer } from './editorPicture';
+import { LinkDialog, type LinkTarget } from './LinkDialog';
 import { darkTheme, lightTheme } from '../theme';
 import { MessageBody } from './MessageBody';
 import { RecipientField } from './RecipientField';
@@ -40,9 +55,16 @@ import { prepareMail } from './sanitize';
 // the first change that was not saved.
 const SAVE_PAUSE = 1500;
 const SAVE_LONGEST = 10_000;
+// Words that say something is attached, in English and German. Outlook asks before such a
+// message goes without files.
+// A wider picture is shown at this width in the mail, as it would not fit the reader's window.
+const MAX_PICTURE_WIDTH = 640;
+const MENTIONS_ATTACHMENT =
+  /\b(attached|attachments?|enclosed)\b|\b(anhang|anhänge|angehängt|anbei|beigefügt)\b/i;
 
 const useStyles = makeStyles({
   card: {
+    position: 'relative',
     display: 'flex',
     flexDirection: 'column',
     borderRadius: tokens.borderRadiusLarge,
@@ -114,8 +136,42 @@ const useStyles = makeStyles({
       borderLeft: `3px solid ${tokens.colorNeutralStroke1}`,
     },
     '& .ProseMirror a': { color: tokens.colorBrandForegroundLink },
+    '& .ProseMirror img': { maxWidth: '100%', height: 'auto', verticalAlign: 'bottom' },
+    '& .ProseMirror img.ProseMirror-selectednode': {
+      outline: `2px solid ${tokens.colorBrandStroke1}`,
+    },
+    // A picture on the internet, which the editor does not load, or one that is not here.
+    '& .ProseMirror img.missing': {
+      display: 'inline-block',
+      minWidth: '24px',
+      minHeight: '24px',
+      outline: `1px dashed ${tokens.colorNeutralStroke1}`,
+    },
   },
   history: { alignSelf: 'flex-start', margin: '0 20px 12px' },
+  // Shown over the draft while files are dragged onto it.
+  drop: {
+    position: 'absolute',
+    inset: '4px',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    border: `2px dashed ${tokens.colorBrandStroke1}`,
+    borderRadius: tokens.borderRadiusLarge,
+    backgroundColor: tokens.colorNeutralBackground1,
+    opacity: 0.92,
+    color: tokens.colorBrandForeground1,
+    fontSize: tokens.fontSizeBase400,
+    pointerEvents: 'none',
+  },
+  // Pictures dragged onto the text: only a frame, so the place they go to stays visible.
+  dropText: {
+    position: 'absolute',
+    inset: '4px',
+    border: `2px dashed ${tokens.colorBrandStroke1}`,
+    borderRadius: tokens.borderRadiusLarge,
+    pointerEvents: 'none',
+  },
   quote: { padding: '0 0 12px' },
 });
 
@@ -154,8 +210,64 @@ const refusal = (reason: SendRefusal) =>
   ({
     noRecipients: t('compose.noRecipients'),
     invalidAddress: t('compose.invalidRecipients'),
+    attachmentRefused: t('compose.attachmentRefused'),
     gone: t('compose.gone'),
   })[reason];
+
+const hasFiles = (event: DragEvent) => event.dataTransfer.types.includes('Files');
+// Drops of files the draft took, which the editor then leaves alone.
+const droppedFiles = new WeakSet<Event>();
+const isPicture = (file: File) => PICTURE_TYPES.test(file.type);
+const inText = (target: EventTarget) =>
+  target instanceof Element && target.closest('.ProseMirror') !== null;
+
+// A picture as the text shows it, with the size it is shown at.
+async function readPicture(file: File) {
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error ?? new Error('The picture could not be read'));
+    reader.readAsDataURL(file);
+  });
+  const size = await new Promise<{ width: number; height: number } | null>((resolve) => {
+    const image = new Image();
+    image.onload = () => resolve({ width: image.naturalWidth, height: image.naturalHeight });
+    image.onerror = () => resolve(null);
+    image.src = dataUrl;
+  });
+  const shown =
+    size && size.width > MAX_PICTURE_WIDTH
+      ? {
+          width: String(MAX_PICTURE_WIDTH),
+          height: String(Math.round((size.height * MAX_PICTURE_WIDTH) / size.width)),
+        }
+      : {};
+  return { dataUrl, shown };
+}
+
+// The text as HTML. It is built in a document of its own, as a picture would start to load in
+// the page's own document even before it is shown.
+function textHtml(editor: Editor): string {
+  const detached = document.implementation.createHTMLDocument('');
+  const container = detached.createElement('div');
+  const serializer = textSerializer(editor.schema);
+  container.append(serializer.serializeFragment(editor.state.doc.content, { document: detached }));
+  return container.innerHTML;
+}
+
+// A file a picture of pasted HTML came as.
+function pastedFile(src: string): NewFile | null {
+  const match = /^data:(image\/[a-z+.-]+);base64,([a-z0-9+/=\s]+)$/i.exec(src);
+  if (!match || !PICTURE_TYPES.test(match[1]!)) return null;
+  const binary = atob(match[2]!.replace(/\s/g, ''));
+  if (binary.length > MAX_PICTURE_SIZE) return null;
+  const type = match[1]!.toLowerCase();
+  return {
+    name: `image.${type.slice(6).replace('jpeg', 'jpg')}`,
+    contentType: type,
+    content: Uint8Array.from(binary, (sign) => sign.charCodeAt(0)),
+  };
+}
 
 // A draft in the editor, as in the reading pane of Outlook.
 export function Compose({ id, size, dark, showFrom, onClosed }: ComposeProps) {
@@ -221,7 +333,31 @@ function DraftEditor({ draft, size, dark, showFrom, onClosed }: DraftEditorProps
     draft.sendError ? `${t('compose.notSent')} ${draft.sendError}` : undefined,
   );
   const [sending, setSending] = useState(false);
-  const [askSubject, setAskSubject] = useState(false);
+  // A question before sending: no subject, or a file mentioned but none attached.
+  const [ask, setAsk] = useState<'subject' | 'attachment'>();
+  const [attachments, setAttachments] = useState(draft.attachments);
+  const [adding, setAdding] = useState<{ key: number; name: string; size: number }[]>([]);
+  // Where dragged files go: attached, or pictures into the text.
+  const [dropping, setDropping] = useState<'attach' | 'text'>();
+  const [linkEdit, setLinkEdit] = useState<
+    LinkTarget & { from: number; to: number; existing: boolean }
+  >();
+  const fileInput = useRef<HTMLInputElement>(null);
+  const pictureInput = useRef<HTMLInputElement>(null);
+  // The pictures the text shows, by content ID, as the editor shows them.
+  const [pictures] = useState(
+    () => new Map(draft.inlineImages.map((image) => [image.contentId, image.dataUrl])),
+  );
+  // Pictures of pasted HTML, which go to the core once the paste is done.
+  const pasted = useRef<{ contentId: string; file: NewFile }[]>([]);
+  // What the editor does with files and pasted pictures. Set once the functions exist.
+  const handle = useRef<{
+    files(files: File[], at?: number): void;
+    pastedHTML(html: string): string;
+    pasteDone(used: boolean): void;
+  }>(undefined);
+  const dragDepth = useRef(0);
+  const nextKey = useRef(0);
 
   // What the user wrote, also in refs, so the timers and the closing see the latest.
   const fields = useRef(values);
@@ -271,13 +407,38 @@ function DraftEditor({ draft, size, dark, showFrom, onClosed }: DraftEditorProps
         codeBlock: false,
         link: { openOnClick: false, autolink: true, defaultProtocol: 'https' },
       }),
+      Picture.configure({
+        resolve: (src) => {
+          if (!/^cid:/i.test(src)) return undefined;
+          const id = src.slice(4);
+          return pictures.get(id) ?? pictures.get(decodeURIComponent(id));
+        },
+      }),
     ],
     content: draft.text,
     // Answers start in the text, a new mail in the To line.
     autofocus: draft.kind === 'reply' || draft.kind === 'replyAll' ? 'start' : false,
-    editorProps: { attributes: { 'aria-label': t('compose.text'), role: 'textbox' } },
+    editorProps: {
+      attributes: { 'aria-label': t('compose.text'), role: 'textbox' },
+      // Pictures in pasted or dropped HTML become pictures of the mail.
+      transformPastedHTML: (html) => handle.current?.pastedHTML(html) ?? html,
+      // Files alone: pictures go into the text, other files are attached, as in Outlook.
+      handlePaste: (_view, event) => {
+        const files = [...(event.clipboardData?.files ?? [])];
+        const used = files.length > 0 && !event.clipboardData?.getData('text/plain').trim();
+        handle.current?.pasteDone(!used);
+        if (used) handle.current?.files(files);
+        return used;
+      },
+      // Dropped files were taken already. Dropped HTML goes on as pasted.
+      handleDrop: (_view, event) => {
+        const taken = droppedFiles.has(event);
+        handle.current?.pasteDone(!taken);
+        return taken;
+      },
+    },
     onUpdate: ({ editor: current }) => {
-      text.current = current.getHTML();
+      text.current = textHtml(current);
       changed();
     },
   });
@@ -302,6 +463,245 @@ function DraftEditor({ draft, size, dark, showFrom, onClosed }: DraftEditorProps
     changed();
   };
 
+  // Files are read here and kept by the core until the provider has them. One after the other,
+  // so a large file is not held in memory together with all others, and sending waits for them.
+  const attach = (files: File[]) => {
+    if (files.length === 0 || closed.current) return;
+    const tooLarge = files.filter((file) => file.size > MAX_ATTACHMENT_SIZE);
+    if (tooLarge.length > 0) {
+      setNotice(`${t('compose.tooLarge')} ${tooLarge.map((file) => file.name).join(', ')}`);
+    }
+    for (const file of files.filter((entry) => entry.size <= MAX_ATTACHMENT_SIZE)) {
+      const key = nextKey.current++;
+      setAdding((current) => [...current, { key, name: file.name, size: file.size }]);
+      queue.current = queue.current
+        .then(async () => {
+          const content = new Uint8Array(await file.arrayBuffer());
+          const list = await window.outlo.request('drafts.attach', {
+            id: draft.id,
+            files: [{ name: file.name.slice(0, 255), contentType: file.type, content }],
+          });
+          if (list) setAttachments(list);
+        })
+        .catch(() => setNotice(t('compose.attachFailed')))
+        .finally(() => setAdding((current) => current.filter((entry) => entry.key !== key)));
+    }
+  };
+
+  // A picture goes to the core after the one before it, and before the text that shows it.
+  const keepPicture = (contentId: string, file: NewFile) => {
+    queue.current = queue.current
+      .then(() => window.outlo.request('drafts.addPicture', { id: draft.id, contentId, file }))
+      .then(
+        (kept) => {
+          if (!kept) setNotice(t('compose.pictureFailed'));
+        },
+        () => setNotice(t('compose.pictureFailed')),
+      );
+  };
+
+  // Pictures go into the text where the user put them, or at the cursor. A picture too large
+  // to show in the text is attached instead.
+  const insertPictures = (files: File[], at?: number) => {
+    if (!editor || closed.current || files.length === 0) return;
+    const large = files.filter((file) => file.size > MAX_PICTURE_SIZE);
+    if (large.length > 0) {
+      attach(large);
+      setNotice(`${t('compose.pictureAttached')} ${large.map((file) => file.name).join(', ')}`);
+    }
+    void (async () => {
+      const nodes = [];
+      for (const file of files.filter((entry) => entry.size <= MAX_PICTURE_SIZE)) {
+        try {
+          const { dataUrl, shown } = await readPicture(file);
+          const content = new Uint8Array(await file.arrayBuffer());
+          const contentId = crypto.randomUUID();
+          pictures.set(contentId, dataUrl);
+          const name = file.name.slice(0, 255) || 'image';
+          keepPicture(contentId, { name, contentType: file.type, content });
+          nodes.push({ type: 'image', attrs: { src: `cid:${contentId}`, ...shown } });
+        } catch {
+          setNotice(t('compose.pictureFailed'));
+        }
+      }
+      if (nodes.length === 0 || editor.isDestroyed || closed.current) return;
+      const chain = editor.chain().focus();
+      if (at === undefined) chain.insertContent(nodes).run();
+      else chain.insertContentAt(Math.min(at, editor.state.doc.content.size), nodes).run();
+    })();
+  };
+
+  useEffect(() => {
+    handle.current = {
+      files: (files, at) => {
+        attach(files.filter((file) => !isPicture(file)));
+        insertPictures(files.filter(isPicture), at);
+      },
+      // Pictures copied in this draft come back as the same ones. Pictures as data, also those of
+      // another draft, become pictures of the mail. Others by "cid:" are not here.
+      pastedHTML: (html) => {
+        if (!/<img/i.test(html)) return html;
+        const page = new DOMParser().parseFromString(html, 'text/html');
+        for (const image of page.querySelectorAll('img')) {
+          const own = takeOwnSource(image);
+          if (own && (!/^cid:/i.test(own) || pictures.has(own.slice(4)))) {
+            image.setAttribute('src', own);
+          }
+          const src = image.getAttribute('src') ?? '';
+          if (/^cid:/i.test(src)) {
+            if (!pictures.has(src.slice(4))) image.remove();
+            continue;
+          }
+          if (!/^data:/i.test(src)) continue;
+          const file = pastedFile(src);
+          if (!file) {
+            image.remove();
+            continue;
+          }
+          const contentId = crypto.randomUUID();
+          pictures.set(contentId, src);
+          pasted.current.push({ contentId, file });
+          image.setAttribute('src', `cid:${contentId}`);
+        }
+        return page.body.innerHTML;
+      },
+      pasteDone: (used) => {
+        const waiting = pasted.current.splice(0);
+        if (used) waiting.forEach((entry) => keepPicture(entry.contentId, entry.file));
+      },
+    };
+  });
+
+  const removeAttachment = (attachment: DraftAttachment) => {
+    setAttachments((current) => current.filter((entry) => entry.id !== attachment.id));
+    setNotice(undefined);
+    queue.current = queue.current.then(() =>
+      window.outlo
+        .request('drafts.removeAttachment', { id: draft.id, attachmentId: attachment.id })
+        .then(
+          (list) => {
+            if (list) setAttachments(list);
+          },
+          () => setNotice(t('compose.attachFailed')),
+        ),
+    );
+  };
+
+  const openAttachment = async (attachment: DraftAttachment, action: 'open' | 'save') => {
+    const result = await window.outlo.attachments[action](attachment.id);
+    if (result.status === 'blocked') setNotice(t('attachment.blocked'));
+    if (result.status === 'failed') setNotice(`${t('attachment.failed')} ${result.message}`);
+  };
+
+  // The provider took a file, or refused it.
+  useCoreEvents(
+    (event) => event.type === 'messages.changed',
+    () =>
+      void window.outlo.request('drafts.attachments', { id: draft.id }).then(
+        (list) => list && setAttachments(list),
+        () => undefined,
+      ),
+  );
+
+  // A link changes as a whole, also when only a part of it is selected.
+  const openLink = () => {
+    if (!editor || closed.current) return;
+    const href = editor.getAttributes('link').href as string | undefined;
+    if (href) editor.chain().extendMarkRange('link').run();
+    const { from, to } = editor.state.selection;
+    setLinkEdit({
+      from,
+      to,
+      text: editor.state.doc.textBetween(from, to, ' '),
+      href: href ?? '',
+      existing: href !== undefined,
+    });
+  };
+
+  const insertLink = ({ text: shown, href }: LinkTarget) => {
+    const target = linkEdit;
+    setLinkEdit(undefined);
+    if (!editor || !target) return;
+    const chain = editor.chain().focus();
+    // The selected text keeps its formatting when only the address is new.
+    if (target.from !== target.to && shown === target.text) {
+      chain.setTextSelection(target).setLink({ href }).setTextSelection(target.to);
+    } else {
+      chain.insertContentAt(target, {
+        type: 'text',
+        text: shown,
+        marks: [{ type: 'link', attrs: { href } }],
+      });
+    }
+    // What the user types next is not part of the link.
+    chain.unsetMark('link').run();
+  };
+
+  const removeLink = () => {
+    const target = linkEdit;
+    setLinkEdit(undefined);
+    if (!editor || !target) return;
+    editor.chain().focus().setTextSelection(target).unsetLink().setTextSelection(target.to).run();
+  };
+
+  // The ribbon reaches the draft through these, always with what the editor has now.
+  const latest = useRef({ insertLink: openLink });
+  useEffect(() => {
+    latest.current = { insertLink: openLink };
+  });
+  const [actions] = useState<ComposeActions>(() => ({
+    attachFiles: () => fileInput.current?.click(),
+    insertPictures: () => pictureInput.current?.click(),
+    insertLink: () => latest.current.insertLink(),
+  }));
+  useEffect(() => {
+    setActiveCompose(actions);
+    return () => clearActiveCompose(actions);
+  }, [actions]);
+
+  // Files dropped on the draft are attached. Pictures dropped on the text go into it; the
+  // editor takes those, so its cursor shows where they go.
+  const dragEnter = (event: DragEvent) => {
+    if (!hasFiles(event)) return;
+    dragDepth.current++;
+    setDropping((current) => current ?? 'attach');
+  };
+  const dragLeave = (event: DragEvent) => {
+    if (!hasFiles(event)) return;
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (dragDepth.current === 0) setDropping(undefined);
+  };
+  const dragOver = (event: DragEvent) => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+    if (!inText(event.target)) {
+      event.stopPropagation();
+      setDropping('attach');
+      return;
+    }
+    const items = [...event.dataTransfer.items];
+    const hasPictures = items.some((item) => item.kind === 'file' && PICTURE_TYPES.test(item.type));
+    setDropping(hasPictures ? 'text' : 'attach');
+  };
+  const drop = (event: DragEvent) => {
+    if (!hasFiles(event)) return;
+    dragDepth.current = 0;
+    setDropping(undefined);
+    event.preventDefault();
+    const files = [...event.dataTransfer.files];
+    if (!inText(event.target) || !editor) {
+      event.stopPropagation();
+      attach(files);
+      return;
+    }
+    // The editor still sees the drop, so its cursor goes, but leaves it to the draft. Where the
+    // drop has no place in the text, the pictures go where the cursor is.
+    droppedFiles.add(event.nativeEvent);
+    const at = editor.view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos;
+    handle.current?.files(files, at);
+  };
+
   const discard = async () => {
     closed.current = true;
     window.clearTimeout(timer.current);
@@ -310,16 +710,24 @@ function DraftEditor({ draft, size, dark, showFrom, onClosed }: DraftEditorProps
     onClosed(draft.sourceId);
   };
 
-  // As Outlook, it asks before a message without a subject goes. The core checks the
-  // recipients again and keeps what the editor has in any case.
-  const send = async (withoutSubject = false) => {
+  // As Outlook, it asks before a message without a subject goes, and before one that mentions
+  // a file but has none. The core checks the recipients again and keeps what the editor has in
+  // any case.
+  const send = async (confirmed: { subject?: boolean; attachment?: boolean } = {}) => {
     const next = content();
     const everyone = [...next.to, ...next.cc, ...next.bcc];
     if (everyone.length === 0) return setNotice(refusal('noRecipients'));
     if (everyone.some((entry) => !isValidAddress(entry.address))) {
       return setNotice(refusal('invalidAddress'));
     }
-    if (!withoutSubject && next.subject.trim() === '') return setAskSubject(true);
+    if (attachments.some((entry) => entry.state === 'refused')) {
+      return setNotice(refusal('attachmentRefused'));
+    }
+    if (!confirmed.subject && next.subject.trim() === '') return setAsk('subject');
+    const mentions = MENTIONS_ATTACHMENT.test(editor?.getText() ?? '');
+    if (!confirmed.attachment && mentions && attachments.length === 0 && adding.length === 0) {
+      return setAsk('attachment');
+    }
     setNotice(undefined);
     setSending(true);
     closed.current = true;
@@ -362,7 +770,35 @@ function DraftEditor({ draft, size, dark, showFrom, onClosed }: DraftEditorProps
   );
 
   return (
-    <div className={mergeClasses(styles.card, size === 'fill' ? styles.fill : styles.fit)}>
+    <div
+      className={mergeClasses(styles.card, size === 'fill' ? styles.fill : styles.fit)}
+      onFocusCapture={() => setActiveCompose(actions)}
+      onDragEnterCapture={dragEnter}
+      onDragLeaveCapture={dragLeave}
+      onDragOverCapture={dragOver}
+      onDropCapture={drop}
+    >
+      <input
+        ref={fileInput}
+        type="file"
+        multiple
+        hidden
+        onChange={(event) => {
+          attach([...(event.target.files ?? [])]);
+          event.target.value = '';
+        }}
+      />
+      <input
+        ref={pictureInput}
+        type="file"
+        accept="image/png,image/jpeg,image/gif,image/webp,image/bmp"
+        multiple
+        hidden
+        onChange={(event) => {
+          insertPictures([...(event.target.files ?? [])].filter(isPicture));
+          event.target.value = '';
+        }}
+      />
       <div className={styles.actions}>
         <Button
           appearance="primary"
@@ -444,34 +880,57 @@ function DraftEditor({ draft, size, dark, showFrom, onClosed }: DraftEditorProps
           onChange={(event) => setField('subject', event.target.value)}
         />
       </div>
+      <DraftAttachments
+        attachments={attachments}
+        adding={adding}
+        onOpen={(attachment, action) => void openAttachment(attachment, action)}
+        onRemove={removeAttachment}
+      />
       {editor && <FormatBar editor={editor} />}
       {size === 'fill' ? (
         <div className={mergeClasses(styles.body, styles.scroll)}>{body}</div>
       ) : (
         <div className={styles.body}>{body}</div>
       )}
-      {askSubject && (
-        <Dialog open onOpenChange={(_event, data) => !data.open && setAskSubject(false)}>
+      {ask && (
+        <Dialog open onOpenChange={(_event, data) => !data.open && setAsk(undefined)}>
           <DialogSurface>
             <DialogBody>
-              <DialogTitle>{t('compose.noSubjectTitle')}</DialogTitle>
-              <DialogContent>{t('compose.noSubjectText')}</DialogContent>
+              <DialogTitle>
+                {ask === 'subject' ? t('compose.noSubjectTitle') : t('compose.noAttachmentTitle')}
+              </DialogTitle>
+              <DialogContent>
+                {ask === 'subject' ? t('compose.noSubjectText') : t('compose.noAttachmentText')}
+              </DialogContent>
               <DialogActions>
                 <Button
                   appearance="primary"
                   onClick={() => {
-                    setAskSubject(false);
-                    void send(true);
+                    setAsk(undefined);
+                    // A question answered once is not asked again for this send.
+                    void send(
+                      ask === 'subject' ? { subject: true } : { subject: true, attachment: true },
+                    );
                   }}
                 >
                   {t('compose.sendAnyway')}
                 </Button>
-                <Button onClick={() => setAskSubject(false)}>{t('compose.dontSend')}</Button>
+                <Button onClick={() => setAsk(undefined)}>{t('compose.dontSend')}</Button>
               </DialogActions>
             </DialogBody>
           </DialogSurface>
         </Dialog>
       )}
+      {linkEdit && (
+        <LinkDialog
+          initial={linkEdit}
+          onInsert={insertLink}
+          onRemove={linkEdit.existing ? removeLink : undefined}
+          onCancel={() => setLinkEdit(undefined)}
+        />
+      )}
+      {dropping === 'attach' && <div className={styles.drop}>{t('compose.dropFiles')}</div>}
+      {dropping === 'text' && <div className={styles.dropText} />}
     </div>
   );
 }

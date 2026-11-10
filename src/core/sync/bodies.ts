@@ -1,9 +1,11 @@
+import { MAX_PICTURE_SIZE } from '@shared/api';
 import type { GraphClient } from '../graph/client';
 import type { GraphPage } from '../graph/mapping';
 import { INLINE_IMAGE_TYPES, type MailStore, type NewAttachment } from '../mail/store';
 
-// A picture inside the text that is larger than this is treated like any other attachment.
-const MAX_INLINE_IMAGE = 5 * 1024 * 1024;
+// A picture inside the text that is larger than a draft may hold is treated like any other
+// attachment.
+const MAX_INLINE_IMAGE = MAX_PICTURE_SIZE;
 
 interface GraphBody {
   body?: { contentType?: string; content?: string };
@@ -29,6 +31,32 @@ function cleanContentId(contentId: string | null | undefined): string | null {
   return cleaned ? cleaned : null;
 }
 
+// The attachments of a message as the provider has them, without their content. Links to files
+// in a cloud drive have no content of their own and are left out.
+export async function listAttachments(
+  client: GraphClient,
+  remoteId: string,
+): Promise<NewAttachment[]> {
+  const found: GraphAttachment[] = [];
+  let link: string | undefined =
+    `/me/messages/${encodeURIComponent(remoteId)}/attachments?$select=${ATTACHMENT_FIELDS}`;
+  while (link) {
+    const page: GraphPage<GraphAttachment> = await client.request(link);
+    found.push(...(page.value ?? []));
+    link = page['@odata.nextLink'];
+  }
+  return found
+    .filter((entry) => !entry['@odata.type']?.endsWith('referenceAttachment'))
+    .map((entry) => ({
+      remoteId: entry.id,
+      name: entry.name || 'attachment',
+      contentType: entry.contentType || 'application/octet-stream',
+      size: entry.size ?? 0,
+      isInline: entry.isInline ?? false,
+      contentId: cleanContentId(entry.contentId),
+    }));
+}
+
 // Fetches the text of a message, the list of its attachments and the pictures the text shows.
 export async function fetchBody(
   client: GraphClient,
@@ -42,28 +70,11 @@ export async function fetchBody(
   const isHtml = message.body?.contentType?.toLowerCase() === 'html';
 
   // Pictures inside the text do not count as attachments for the provider, so the text decides too.
-  const found: GraphAttachment[] = [];
-  if (message.hasAttachments || /cid:/i.test(content)) {
-    let link: string | undefined = `${path}/attachments?$select=${ATTACHMENT_FIELDS}`;
-    while (link) {
-      const page: GraphPage<GraphAttachment> = await client.request(link);
-      found.push(...(page.value ?? []));
-      link = page['@odata.nextLink'];
-    }
-  }
+  const found =
+    message.hasAttachments || /cid:/i.test(content) ? await listAttachments(client, remoteId) : [];
 
   const attachments: NewAttachment[] = [];
-  for (const entry of found) {
-    // Links to files in a cloud drive have no content of their own.
-    if (entry['@odata.type']?.endsWith('referenceAttachment')) continue;
-    const attachment: NewAttachment = {
-      remoteId: entry.id,
-      name: entry.name || 'attachment',
-      contentType: entry.contentType || 'application/octet-stream',
-      size: entry.size ?? 0,
-      isInline: entry.isInline ?? false,
-      contentId: cleanContentId(entry.contentId),
-    };
+  for (const attachment of found) {
     const shown =
       isHtml &&
       attachment.contentId !== null &&
@@ -71,7 +82,7 @@ export async function fetchBody(
       INLINE_IMAGE_TYPES.test(attachment.contentType) &&
       attachment.size <= MAX_INLINE_IMAGE;
     if (shown) {
-      const id = encodeURIComponent(entry.id);
+      const id = encodeURIComponent(attachment.remoteId!);
       const response = await client.download(`${path}/attachments/${id}/$value`);
       attachment.content = new Uint8Array(await response.arrayBuffer());
     }

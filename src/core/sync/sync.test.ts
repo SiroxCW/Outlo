@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Folder } from '@shared/api';
+import { MAX_PICTURE_SIZE, type Folder } from '@shared/api';
 import { LOG_LINE, setUpLog } from '@shared/log';
 import { openDatabase } from '../db/database';
 import { GraphClient } from '../graph/client';
@@ -11,6 +11,7 @@ const MINUTE = 60_000;
 
 let graph: FakeGraph;
 let store: MailStore;
+let db: ReturnType<typeof openDatabase>;
 let accountId: number;
 let now: number;
 let events: string[];
@@ -53,7 +54,8 @@ const subjects = (name: string) =>
 
 beforeEach(() => {
   graph = new FakeGraph();
-  store = new MailStore(openDatabase(':memory:'));
+  db = openDatabase(':memory:');
+  store = new MailStore(db);
   accountId = store.addAccount('graph', 'home-1', 'me@remote.example', 'Me');
   now = Date.UTC(2026, 10, 27);
   events = [];
@@ -828,6 +830,34 @@ describe('message texts', () => {
     expect(graph.requests.filter((request) => request.endsWith('/$value'))).toHaveLength(1);
   });
 
+  it('shows pictures in the text as large as a draft may hold them, and lists larger ones', async () => {
+    const id = graph.addMessage(inbox, {
+      subject: 'Photos',
+      receivedDateTime: new Date(now).toISOString(),
+    });
+    graph.setBody(id, 'html', '<p><img src="cid:photo"> <img src="cid:huge"></p>');
+    // As the provider reports them: as large as a draft may hold, and one byte more.
+    graph.attachmentSizeOverhead = MAX_PICTURE_SIZE - picture.length;
+    for (const [contentId, content] of [
+      ['photo', picture],
+      ['huge', new Uint8Array([...picture, 4])],
+    ] as const) {
+      graph.addAttachment(id, {
+        name: `${contentId}.png`,
+        contentType: 'image/png',
+        content,
+        isInline: true,
+        contentId,
+      });
+    }
+    await settle(createSync());
+
+    const message = store.getMessage(store.search('Photos', 1)[0]!.id)!;
+    expect(message.inlineImages.map((image) => image.contentId)).toEqual(['photo']);
+    expect(message.attachments.map((entry) => entry.name)).toEqual(['photo.png', 'huge.png']);
+    expect(graph.requests.filter((request) => request.endsWith('/$value'))).toHaveLength(1);
+  });
+
   it('does not ask for attachments when a message has none', async () => {
     const id = graph.addMessage(inbox, { receivedDateTime: new Date(now).toISOString() });
     await settle(createSync());
@@ -1582,5 +1612,549 @@ describe('drafts written elsewhere', () => {
     expect(listed('Gesendete Elemente')).toEqual([{ id, subject: 'RE: Plans', isDraft: false }]);
     expect(store.getDraft(id)).toBeNull();
     expect(store.openDraft(id)).toBeNull();
+  });
+});
+
+describe('attachments', () => {
+  const anna = { name: 'Anna Berg', address: 'anna@remote.example' };
+  const content = (text: string) => ({ to: [anna], cc: [], bcc: [], subject: 'Files', text });
+  const remoteIdOf = (id: number) => store.getRemoteMessage(id)?.remoteId;
+  const bytes = (size: number, seed = 1) => {
+    const result = new Uint8Array(size);
+    for (let index = 0; index < size; index++) result[index] = (index * 31 + seed) % 251;
+    return result;
+  };
+  const file = (name: string, size: number, seed = 1) => ({
+    name,
+    contentType: 'application/octet-stream',
+    content: bytes(size, seed),
+  });
+  const there = (remoteId: string) =>
+    graph
+      .attachmentsOf(remoteId)
+      .map((entry) => ({ name: entry.name, size: entry.content.length }));
+  const states = (id: number) =>
+    store.draftAttachments(id).map(({ name, state }) => ({ name, state }));
+  const count = (part: string) => graph.requests.filter((request) => request.includes(part)).length;
+  const MB = 1024 * 1024;
+
+  beforeEach(() => {
+    graph.addFolder('Gelöschte Elemente', { wellKnown: 'deleteditems' });
+    graph.addFolder('Postausgang', { wellKnown: 'outbox' });
+  });
+
+  it('uploads small files whole and large ones in parts, then sends them along', async () => {
+    graph.attachmentSizeOverhead = 64;
+    const sync = createSync();
+    await settle(sync);
+    const { id } = store.createDraft({ kind: 'new', accountId })!;
+    store.saveDraft(id, content('<p>See the files</p>'));
+    store.addAttachments(id, [file('notes.txt', 1000), file('video.bin', 9 * MB, 7)]);
+    expect(states(id)).toEqual([
+      { name: 'notes.txt', state: 'uploading' },
+      { name: 'video.bin', state: 'uploading' },
+    ]);
+    expect(store.getMessage(id)!.hasAttachments).toBe(true);
+    await settle(sync);
+
+    const remoteId = remoteIdOf(id)!;
+    expect(there(remoteId)).toEqual([
+      { name: 'notes.txt', size: 1000 },
+      { name: 'video.bin', size: 9 * MB },
+    ]);
+    expect(Buffer.from(graph.attachmentsOf(remoteId)[1]!.content)).toEqual(
+      Buffer.from(bytes(9 * MB, 7)),
+    );
+    expect(count('/createUploadSession')).toBe(1);
+    expect(count('PUT https://upload.fake.example')).toBe(3);
+    expect(states(id)).toEqual([
+      { name: 'notes.txt', state: 'ready' },
+      { name: 'video.bin', state: 'ready' },
+    ]);
+
+    // Each file knows its ID at the provider, also the one that went up in parts.
+    expect(
+      store.draftAttachments(id).map((entry) => store.getAttachment(entry.id)!.remoteId),
+    ).toEqual(graph.attachmentsOf(remoteId).map((entry) => entry.id));
+
+    store.requestSend(id);
+    await settle(sync);
+    expect(graph.sent).toEqual([remoteId]);
+    // From now on the files come from the provider, like those of other mail.
+    const [notes] = store.getMessage(id)!.attachments;
+    expect(store.getAttachment(notes!.id)).toMatchObject({
+      content: null,
+      remoteId: expect.any(String),
+    });
+  });
+
+  it('removes a file there, and one that never went up only here', async () => {
+    const sync = createSync();
+    await settle(sync);
+    const { id } = store.createDraft({ kind: 'new', accountId })!;
+    store.saveDraft(id, content('<p>Files</p>'));
+    store.addAttachments(id, [file('keep.txt', 10), file('drop.txt', 20)]);
+    await settle(sync);
+    const remoteId = remoteIdOf(id)!;
+    const [, drop] = store.draftAttachments(id);
+    store.removeAttachment(id, drop!.id);
+    expect(states(id)).toEqual([{ name: 'keep.txt', state: 'ready' }]);
+    await settle(sync);
+    expect(there(remoteId)).toEqual([{ name: 'keep.txt', size: 10 }]);
+
+    graph.offline = true;
+    const [never] = store.addAttachments(id, [file('never.txt', 5)])!.attachments.slice(-1);
+    store.removeAttachment(id, never!.id);
+    graph.offline = false;
+    const before = graph.requests.length;
+    now += MINUTE;
+    await settle(sync);
+    expect(
+      graph.requests.slice(before).filter((request) => request.includes('attachments')),
+    ).toEqual([]);
+    expect(there(remoteId)).toEqual([{ name: 'keep.txt', size: 10 }]);
+  });
+
+  it('shows the files of a forwarded message at once, and takes the copies the provider makes', async () => {
+    graph.attachmentSizeOverhead = 64;
+    const source = graph.addMessage(inbox, { subject: 'Report', hasAttachments: true });
+    graph.addAttachment(source, {
+      name: 'report.pdf',
+      contentType: 'application/pdf',
+      content: bytes(50),
+    });
+    graph.addAttachment(source, {
+      name: 'old.pdf',
+      contentType: 'application/pdf',
+      content: bytes(60),
+    });
+    const sync = createSync();
+    await settle(sync);
+    const sourceId = store.listMessages(folder('Posteingang').id, 'all', 0, 5).messages[0]!.id;
+    await sync.loadBody(sourceId, source);
+
+    const { id } = store.createDraft({ kind: 'forward', messageId: sourceId })!;
+    expect(states(id)).toEqual([
+      { name: 'report.pdf', state: 'ready' },
+      { name: 'old.pdf', state: 'ready' },
+    ]);
+    // Before the provider made the forward, the file opens from the forwarded message.
+    const [report, old] = store.draftAttachments(id);
+    expect(store.getAttachment(report!.id)).toMatchObject({
+      remoteId: graph.attachmentsOf(source)[0]!.id,
+    });
+    store.removeAttachment(id, old!.id);
+    store.saveDraft(id, content('<p>For you</p>'));
+    await settle(sync);
+
+    const remoteId = remoteIdOf(id)!;
+    expect(there(remoteId)).toEqual([{ name: 'report.pdf', size: 50 }]);
+    expect(states(id)).toEqual([{ name: 'report.pdf', state: 'ready' }]);
+    expect(store.getAttachment(report!.id)).toMatchObject({
+      remoteId: graph.attachmentsOf(remoteId)[0]!.id,
+      messageRemoteId: remoteId,
+    });
+  });
+
+  it('goes on with a large upload after an error, and starts again when its place is gone', async () => {
+    const sync = createSync();
+    await settle(sync);
+    const { id } = store.createDraft({ kind: 'new', accountId })!;
+    store.saveDraft(id, content('<p>Big</p>'));
+    store.addAttachments(id, [file('big.bin', 10 * MB, 3)]);
+    let puts = 0;
+    graph.intercept = (url, method) => {
+      if (method !== 'PUT') return undefined;
+      puts++;
+      // The second part meets server trouble, the third finds its place gone.
+      if (puts === 2) return new Response('{}', { status: 500 });
+      if (puts === 4) return new Response('{}', { status: 404 });
+      return undefined;
+    };
+    for (let round = 0; round < 6; round++) {
+      await settle(sync);
+      now += 10 * MINUTE;
+    }
+    const remoteId = remoteIdOf(id)!;
+    expect(there(remoteId)).toEqual([{ name: 'big.bin', size: 10 * MB }]);
+    expect(Buffer.from(graph.attachmentsOf(remoteId)[0]!.content)).toEqual(
+      Buffer.from(bytes(10 * MB, 3)),
+    );
+    expect(count('/createUploadSession')).toBe(2);
+    expect(states(id)).toEqual([{ name: 'big.bin', state: 'ready' }]);
+  });
+
+  it('keeps a file the provider refuses in the draft with the reason, and does not send it so', async () => {
+    const sync = createSync();
+    await settle(sync);
+    const { id } = store.createDraft({ kind: 'new', accountId })!;
+    store.saveDraft(id, content('<p>Program</p>'));
+    store.addAttachments(id, [file('tool.exe', 100)]);
+    graph.intercept = (url, method) =>
+      method === 'POST' && url.pathname.endsWith('/attachments')
+        ? new Response(
+            JSON.stringify({ error: { code: 'ErrorAttachmentBlocked', message: 'Blocked type' } }),
+            { status: 400 },
+          )
+        : undefined;
+    store.requestSend(id);
+    await settle(sync);
+
+    expect(graph.sent).toEqual([]);
+    expect(store.draftAttachments(id)).toMatchObject([
+      { name: 'tool.exe', state: 'refused', error: 'Blocked type' },
+    ]);
+    expect(store.getDraft(id)!.sendError).toBe('tool.exe: Blocked type');
+    expect(store.getMessage(id)!.folderId).toBe(folder('Entwürfe').id);
+
+    // Without it, the message goes.
+    graph.intercept = undefined;
+    store.removeAttachment(id, store.draftAttachments(id)[0]!.id);
+    store.requestSend(id);
+    await settle(sync);
+    expect(graph.sent).toEqual([remoteIdOf(id)]);
+  });
+
+  it('keeps the files that wait for the provider when the text of the draft is fetched again', async () => {
+    const sync = createSync();
+    await settle(sync);
+    const { id } = store.createDraft({ kind: 'new', accountId })!;
+    store.saveDraft(id, content('<p>Two files</p>'));
+    store.addAttachments(id, [file('first.txt', 10)]);
+    await settle(sync);
+    const remoteId = remoteIdOf(id)!;
+
+    graph.offline = true;
+    store.addAttachments(id, [file('second.txt', 20)]);
+    store.removeAttachment(id, store.draftAttachments(id)[0]!.id);
+    graph.offline = false;
+    // The text arrives with the list as the provider has it: only the first file.
+    await sync.loadBody(id, remoteId);
+    expect(states(id)).toEqual([{ name: 'second.txt', state: 'uploading' }]);
+    now += MINUTE;
+    await settle(sync);
+    expect(there(remoteId)).toEqual([{ name: 'second.txt', size: 20 }]);
+  });
+
+  it('throws a draft away with the files the provider has, and forgets those still waiting', async () => {
+    const sync = createSync();
+    await settle(sync);
+    const { id } = store.createDraft({ kind: 'new', accountId })!;
+    store.saveDraft(id, content('<p>Bye</p>'));
+    store.addAttachments(id, [file('there.txt', 10)]);
+    await settle(sync);
+    const remoteId = remoteIdOf(id)!;
+
+    graph.offline = true;
+    store.addAttachments(id, [file('waiting.txt', 20)]);
+    store.removeAttachment(id, store.draftAttachments(id)[0]!.id);
+    store.discardDraft(id);
+    expect(store.getMessage(id)!.attachments.map((entry) => entry.name)).toEqual(['there.txt']);
+    expect(store.getMessage(id)!.hasAttachments).toBe(true);
+    graph.offline = false;
+    now += MINUTE;
+    await settle(sync);
+    expect(there(remoteId)).toEqual([{ name: 'there.txt', size: 10 }]);
+    expect(graph.sent).toEqual([]);
+  });
+
+  it('shows a file once when the text of the draft arrives while it goes up', async () => {
+    const sync = createSync();
+    await settle(sync);
+    const { id } = store.createDraft({ kind: 'new', accountId })!;
+    store.saveDraft(id, content('<p>Race</p>'));
+    await settle(sync);
+    const remoteId = remoteIdOf(id)!;
+    graph.offline = true;
+    const [waiting] = store.addAttachments(id, [file('race.txt', 10)])!.attachments;
+    // The provider has the file already, and the text comes with it, before the answer.
+    const arrived = graph.addAttachment(remoteId, {
+      name: 'race.txt',
+      contentType: 'application/octet-stream',
+      content: bytes(10),
+    });
+    store.saveBody(id, { contentType: 'html', content: '<p>Race</p>' }, [
+      { remoteId: arrived, name: 'race.txt', contentType: 'text/plain', size: 10, isInline: false },
+    ]);
+    store.attachmentUploaded(waiting!.id, arrived);
+    expect(states(id)).toEqual([{ name: 'race.txt', state: 'ready' }]);
+    // Fetched again later, it stays one.
+    store.saveBody(id, { contentType: 'html', content: '<p>Race</p>' }, [
+      { remoteId: arrived, name: 'race.txt', contentType: 'text/plain', size: 10, isInline: false },
+    ]);
+    expect(states(id)).toEqual([{ name: 'race.txt', state: 'ready' }]);
+  });
+
+  describe('pictures in the text', () => {
+    const picture = (size: number, seed = 1) => ({
+      name: 'shot.png',
+      contentType: 'image/png',
+      content: bytes(size, seed),
+    });
+    const text = (...ids: string[]) =>
+      content(`<p>Look${ids.map((id) => ` <img src="cid:${id}">`).join('')}</p>`);
+    const pictures = (remoteId: string) =>
+      graph.attachmentsOf(remoteId).map((entry) => ({
+        contentId: entry.contentId,
+        isInline: entry.isInline,
+        size: entry.content.length,
+      }));
+    const shown = (id: number) => store.getDraft(id)!.inlineImages.map((image) => image.contentId);
+
+    it('keeps the pictures the quote of a forward shows', async () => {
+      const source = graph.addMessage(inbox, { subject: 'Logo', hasAttachments: true });
+      graph.setBody(source, 'html', '<p>Our logo <img src="cid:logo"></p>');
+      graph.addAttachment(source, {
+        name: 'logo.png',
+        contentType: 'image/png',
+        content: bytes(40),
+        isInline: true,
+        contentId: 'logo',
+      });
+      graph.addAttachment(source, {
+        name: 'plan.pdf',
+        contentType: 'application/pdf',
+        content: bytes(50),
+      });
+      const sync = createSync();
+      await settle(sync);
+      const sourceId = store.listMessages(folder('Posteingang').id, 'all', 0, 5).messages[0]!.id;
+      await sync.loadBody(sourceId, source);
+      const { id } = store.createDraft({ kind: 'forward', messageId: sourceId })!;
+      expect(store.getDraft(id)!.quote).toContain('cid:logo');
+      store.saveDraft(id, content('<p>See below</p>'));
+      await settle(sync);
+      store.saveDraft(id, content('<p>See below, changed</p>'));
+      now += MINUTE;
+      await settle(sync);
+      const names = graph.attachmentsOf(remoteIdOf(id)!).map((entry) => entry.name);
+      expect(names).toEqual(['logo.png', 'plan.pdf']);
+    });
+
+    it('knows its own picture among the copies the provider made for an answer', async () => {
+      // Pasted pictures are often all called image.png, the quoted ones too.
+      const source = graph.addMessage(inbox, { subject: 'Screens' });
+      graph.setBody(source, 'html', '<p>Mine <img src="cid:theirs"></p>');
+      graph.addAttachment(source, {
+        ...picture(3 * MB, 9),
+        name: 'image.png',
+        isInline: true,
+        contentId: 'theirs',
+      });
+      const sync = createSync();
+      await settle(sync);
+      const sourceId = store.listMessages(folder('Posteingang').id, 'all', 0, 5).messages[0]!.id;
+      await sync.loadBody(sourceId, source);
+      const { id } = store.createDraft({ kind: 'reply', messageId: sourceId })!;
+      store.addPicture(id, 'mine', { ...picture(3 * MB, 4), name: 'image.png' });
+      store.saveDraft(id, content('<p>Here is mine <img src="cid:mine"></p>'));
+      await settle(sync);
+      const there = graph.attachmentsOf(remoteIdOf(id)!);
+      expect(there.map((entry) => entry.contentId)).toEqual(['theirs', 'mine']);
+      const [mine] = store
+        .getMessage(id)!
+        .attachments.filter((entry) => entry.contentId === 'mine');
+      expect(store.getAttachment(mine!.id)!.remoteId).toBe(there[1]!.id);
+    });
+
+    it('does not remove a picture that came back before the provider heard of it', async () => {
+      const sync = createSync();
+      await settle(sync);
+      const { id } = store.createDraft({ kind: 'new', accountId })!;
+      store.addPicture(id, 'pic', picture(100));
+      store.saveDraft(id, text('pic'));
+      await settle(sync);
+      graph.offline = true;
+      store.saveDraft(id, text());
+      store.saveDraft(id, text('pic'));
+      graph.offline = false;
+      const before = graph.requests.length;
+      now += MINUTE;
+      await settle(sync);
+      expect(
+        graph.requests.slice(before).filter((request) => request.includes('attachments')),
+      ).toEqual([]);
+      expect(pictures(remoteIdOf(id)!)).toEqual([{ contentId: 'pic', isInline: true, size: 100 }]);
+    });
+
+    it('puts a picture up with its content ID, removes it when it leaves the text, and again on undo', async () => {
+      const sync = createSync();
+      await settle(sync);
+      const { id } = store.createDraft({ kind: 'new', accountId })!;
+      store.saveDraft(id, text());
+      await settle(sync);
+      const remoteId = remoteIdOf(id)!;
+
+      expect(store.addPicture(id, 'pic-1', picture(500))).toEqual([folder('Entwürfe').id]);
+      store.saveDraft(id, text('pic-1'));
+      await settle(sync);
+      expect(pictures(remoteId)).toEqual([{ contentId: 'pic-1', isInline: true, size: 500 }]);
+      expect(store.getDraft(id)!.attachments).toEqual([]);
+      expect(store.getMessage(id)!.hasAttachments).toBe(false);
+      expect(shown(id)).toEqual(['pic-1']);
+
+      store.saveDraft(id, text());
+      now += MINUTE;
+      await settle(sync);
+      expect(pictures(remoteId)).toEqual([]);
+      expect(shown(id)).toEqual([]);
+
+      store.saveDraft(id, text('pic-1'));
+      now += MINUTE;
+      await settle(sync);
+      expect(pictures(remoteId)).toEqual([{ contentId: 'pic-1', isInline: true, size: 500 }]);
+      expect(shown(id)).toEqual(['pic-1']);
+
+      // One that left the text before it went up never goes.
+      graph.offline = true;
+      store.addPicture(id, 'pic-2', picture(300));
+      store.saveDraft(id, text('pic-1', 'pic-2'));
+      store.saveDraft(id, text('pic-1'));
+      graph.offline = false;
+      now += MINUTE;
+      store.requestSend(id);
+      await settle(sync);
+      expect(graph.sent).toEqual([remoteId]);
+      expect(pictures(remoteId)).toEqual([{ contentId: 'pic-1', isInline: true, size: 500 }]);
+      // The sent message shows its picture from here.
+      expect(store.getMessage(id)!.inlineImages.map((image) => image.contentId)).toEqual(['pic-1']);
+      expect(store.getMessage(id)!.attachments.map((entry) => entry.contentId)).toEqual(['pic-1']);
+    });
+
+    it('puts a large picture up in parts, known by its content ID', async () => {
+      graph.attachmentSizeOverhead = 64;
+      const sync = createSync();
+      await settle(sync);
+      const { id } = store.createDraft({ kind: 'new', accountId })!;
+      store.addPicture(id, 'big', { ...picture(4 * MB, 5), name: 'same.png' });
+      store.addAttachments(id, [
+        { name: 'same.png', contentType: 'image/png', content: bytes(4 * MB, 6) },
+      ]);
+      store.saveDraft(id, text('big'));
+      await settle(sync);
+      const remoteId = remoteIdOf(id)!;
+      expect(pictures(remoteId)).toEqual([
+        { contentId: 'big', isInline: true, size: 4 * MB },
+        { contentId: undefined, isInline: false, size: 4 * MB },
+      ]);
+      const ids = store
+        .getMessage(id)!
+        .attachments.map((entry) => store.getAttachment(entry.id)!.remoteId);
+      expect(ids).toEqual(graph.attachmentsOf(remoteId).map((entry) => entry.id));
+    });
+
+    it('brings the pictures again when the draft is made again, but not one that left the text', async () => {
+      const sync = createSync();
+      await settle(sync);
+      const { id } = store.createDraft({ kind: 'new', accountId })!;
+      store.addPicture(id, 'kept', picture(100));
+      store.addPicture(id, 'gone', picture(200));
+      store.saveDraft(id, text('kept', 'gone'));
+      await settle(sync);
+      store.saveDraft(id, text('kept'));
+      now += MINUTE;
+      await settle(sync);
+      graph.removeMessage(drafts, remoteIdOf(id)!);
+
+      store.saveDraft(id, content('<p>Look <img src="cid:kept"> and more</p>'));
+      now += MINUTE;
+      await settle(sync);
+      expect(pictures(remoteIdOf(id)!)).toEqual([{ contentId: 'kept', isInline: true, size: 100 }]);
+      // Undo still finds the other.
+      store.saveDraft(id, text('kept', 'gone'));
+      now += MINUTE;
+      await settle(sync);
+      expect(pictures(remoteIdOf(id)!).map((entry) => entry.contentId)).toEqual(['kept', 'gone']);
+    });
+
+    it('keeps a message sent while the provider still reports it as the draft it was', async () => {
+      const sync = createSync();
+      await settle(sync);
+      const { id } = store.createDraft({ kind: 'new', accountId })!;
+      store.addPicture(id, 'pic', picture(100));
+      store.saveDraft(id, text('pic'));
+      store.requestSend(id);
+      await settle(sync);
+      const remoteId = remoteIdOf(id)!;
+      expect(graph.sent).toEqual([remoteId]);
+
+      // A large message takes a while to go out. Meanwhile the provider still has it in Drafts,
+      // as a draft, and then reports it in Sent Items with only some of its fields.
+      const report = (folderId: string, entry: object) => (url: URL) =>
+        url.searchParams.has('$deltatoken') && url.pathname.includes(folderId)
+          ? new Response(JSON.stringify({ value: [entry], '@odata.deltaLink': url.href }))
+          : undefined;
+      const fromDrafts = report(drafts, {
+        id: remoteId,
+        subject: 'Plans',
+        bodyPreview: 'Look, being sent',
+        isDraft: true,
+      });
+      const fromSent = report(sent, { id: remoteId, isRead: true });
+      graph.intercept = (url) => fromDrafts(url) ?? fromSent(url);
+      now += 6 * MINUTE;
+      await settle(sync);
+
+      const placed = (name: string) =>
+        store.listMessages(folder(name).id, 'all', 0, 10).messages.map((message) => ({
+          id: message.id,
+          isDraft: message.isDraft,
+        }));
+      expect(placed('Gesendete Elemente')).toEqual([{ id, isDraft: false }]);
+      expect(placed('Entwürfe')).toEqual([]);
+      expect(store.openDraft(id)).toBeNull();
+      // The text and its picture stay as sent.
+      expect(store.getMessage(id)!.inlineImages.map((image) => image.contentId)).toEqual(['pic']);
+
+      // Also when Sent Items is read from the start while the provider still says so.
+      const sentItems = folder('Gesendete Elemente').id;
+      const round = store.startFolderRound(sentItems);
+      store.saveRemoteMessages(
+        accountId,
+        sentItems,
+        round,
+        [{ remoteId, fields: { isDraft: true } }],
+        [],
+      );
+      store.finishFolderRound(sentItems, round);
+      expect(placed('Gesendete Elemente')).toEqual([{ id, isDraft: false }]);
+    });
+
+    it('throws a draft away without the pictures that never went up', async () => {
+      const sync = createSync();
+      await settle(sync);
+      const { id } = store.createDraft({ kind: 'new', accountId })!;
+      store.addPicture(id, 'up', picture(100));
+      store.saveDraft(id, text('up'));
+      await settle(sync);
+      graph.offline = true;
+      store.addPicture(id, 'waiting', picture(100));
+      store.addPicture(id, 'left', picture(100));
+      store.saveDraft(id, text('up', 'left'));
+      store.saveDraft(id, text('up', 'waiting'));
+      store.discardDraft(id);
+      expect(store.getMessage(id)!.attachments.map((entry) => entry.contentId)).toEqual(['up']);
+      // Nothing of the others stays behind, also not for undo.
+      const rows = db.prepare('SELECT content_id FROM attachments WHERE message_id = ?').all(id);
+      expect(rows).toEqual([{ content_id: 'up' }]);
+    });
+  });
+
+  it('brings the files again when the draft is made again at the provider', async () => {
+    const sync = createSync();
+    await settle(sync);
+    const { id } = store.createDraft({ kind: 'new', accountId })!;
+    store.saveDraft(id, content('<p>Again</p>'));
+    store.addAttachments(id, [file('again.txt', 30)]);
+    await settle(sync);
+    const before = remoteIdOf(id)!;
+    graph.removeMessage(drafts, before);
+
+    store.saveDraft(id, content('<p>Again, changed</p>'));
+    now += MINUTE;
+    await settle(sync);
+    const after = remoteIdOf(id)!;
+    expect(after).not.toBe(before);
+    expect(there(after)).toEqual([{ name: 'again.txt', size: 30 }]);
   });
 });

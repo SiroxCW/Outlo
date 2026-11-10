@@ -677,6 +677,8 @@ describe('drafts', () => {
       quote: '',
       sourceId: null,
       sendError: null,
+      attachments: [],
+      inlineImages: [],
     });
     const [listed] = store.listMessages(drafts, 'all', 0, 10).messages;
     expect(listed).toMatchObject({
@@ -759,6 +761,148 @@ describe('drafts', () => {
     expect(store.discardDraft(id)).toEqual([drafts]);
     expect(store.getMessage(id)).toBeNull();
     expect(folder(drafts).totalCount).toBe(0);
+  });
+
+  describe('attachments', () => {
+    const file = (name: string, bytes: number[]) => ({
+      name,
+      contentType: 'text/plain',
+      content: new Uint8Array(bytes),
+    });
+
+    it('keeps the files of a demo draft as they are, and a draft with only a file', () => {
+      const { id } = store.createDraft({ kind: 'new', accountId })!;
+      const added = store.addAttachments(id, [file('a.txt', [1, 2, 3])])!;
+      expect(added.folderIds).toEqual([drafts]);
+      expect(added.attachments).toEqual([
+        {
+          id: expect.any(Number),
+          name: 'a.txt',
+          contentType: 'text/plain',
+          size: 3,
+          state: 'ready',
+          error: null,
+        },
+      ]);
+      const [attachment] = added.attachments;
+      expect(store.getMessage(id)!.hasAttachments).toBe(true);
+      expect(store.getAttachment(attachment!.id)!.content).toEqual(new Uint8Array([1, 2, 3]));
+      expect(store.readAttachmentPart(attachment!.id, 1, 5)).toEqual(new Uint8Array([2, 3]));
+      // The demo has no provider to bring them to.
+      expect(store.nextAttachmentChange(id)).toBeNull();
+      expect(store.closeDraft(id)).toEqual([]);
+      expect(store.getDraft(id)).not.toBeNull();
+
+      expect(store.removeAttachment(id, attachment!.id)!.attachments).toEqual([]);
+      expect(store.getMessage(id)!.hasAttachments).toBe(false);
+      expect(store.getAttachment(attachment!.id)).toBeNull();
+    });
+
+    it('takes no files for a draft on its way out, or for a message that is no draft', () => {
+      const { id } = store.createDraft({ kind: 'new', accountId })!;
+      store.saveDraft(id, content('<p>Bye</p>'));
+      store.requestSend(id);
+      expect(store.addAttachments(id, [file('late.txt', [1])])).toBeNull();
+      expect(store.addAttachments(add(), [file('mail.txt', [1])])).toBeNull();
+      expect(store.removeAttachment(add(), 1)).toBeNull();
+    });
+
+    it('forwards the files of a message, and sends what the user kept of them', () => {
+      store.insertFolder({
+        accountId,
+        parentId: null,
+        isFavorite: false,
+        name: 'Sent',
+        role: 'sent',
+        sortOrder: 3,
+      });
+      const source = add({ hasAttachments: true });
+      store.saveBody(source, { contentType: 'html', content: '<p>Files</p>' }, [
+        { name: 'plan.pdf', contentType: 'application/pdf', size: 40, isInline: false },
+        { name: 'old.pdf', contentType: 'application/pdf', size: 50, isInline: false },
+        {
+          name: 'logo.png',
+          contentType: 'image/png',
+          size: 3,
+          isInline: true,
+          contentId: 'logo',
+          content: new Uint8Array([7, 8, 9]),
+        },
+      ]);
+      const { id } = store.createDraft({ kind: 'forward', messageId: source })!;
+      // A picture of the text belongs to the quote, not to the files of the forward.
+      const [plan, old] = store.getDraft(id)!.attachments;
+      expect([plan!.name, old!.name]).toEqual(['plan.pdf', 'old.pdf']);
+      expect(store.getMessage(id)!.hasAttachments).toBe(true);
+      store.removeAttachment(id, old!.id);
+      store.addAttachments(id, [file('mine.txt', [4, 5])]);
+      expect(store.getDraft(id)!.attachments.map((entry) => entry.name)).toEqual([
+        'plan.pdf',
+        'mine.txt',
+      ]);
+      store.saveDraft(id, content('<p>For you</p>'));
+      store.requestSend(id);
+      store.draftSent(id);
+      expect(store.getMessage(id)!.attachments.map((entry) => entry.name)).toEqual([
+        'plan.pdf',
+        'mine.txt',
+      ]);
+    });
+
+    it('keeps the pictures of a demo draft with its text, also one undo brings back', () => {
+      store.insertFolder({
+        accountId,
+        parentId: null,
+        isFavorite: false,
+        name: 'Sent',
+        role: 'sent',
+        sortOrder: 3,
+      });
+      const { id } = store.createDraft({ kind: 'new', accountId })!;
+      const picture = {
+        name: 'shot.png',
+        contentType: 'image/png',
+        content: new Uint8Array([1, 2]),
+      };
+      expect(store.addPicture(id, 'pic-1', picture)).toEqual([drafts]);
+      // The demo has no provider to bring it to.
+      expect(store.nextAttachmentChange(id)).toBeNull();
+      // The same ID twice would show the wrong picture.
+      expect(store.addPicture(id, 'pic-1', picture)).toBeNull();
+      expect(store.addPicture(add(), 'pic-2', picture)).toBeNull();
+      const shown = [{ contentId: 'pic-1', dataUrl: 'data:image/png;base64,AQI=' }];
+      store.saveDraft(id, content('<p>See <img src="cid:pic-1"></p>'));
+      expect(store.getDraft(id)).toMatchObject({ attachments: [], inlineImages: shown });
+      expect(store.getMessage(id)!.hasAttachments).toBe(false);
+
+      store.saveDraft(id, content('<p>See</p>'));
+      expect(store.getDraft(id)!.inlineImages).toEqual([]);
+      store.saveDraft(id, content("<p>See <img alt='' src='cid:pic-1'></p>"));
+      expect(store.getDraft(id)!.inlineImages).toEqual(shown);
+
+      // A picture is not a file of the draft: it leaves with the text, not by Remove.
+      const [row] = store.getMessage(id)!.attachments;
+      store.removeAttachment(id, row!.id);
+      expect(store.getDraft(id)!.inlineImages).toEqual(shown);
+
+      store.addPicture(id, 'pic-3', picture);
+      store.saveDraft(id, content('<p>See <img src="cid:pic-1"> and more</p>'));
+      store.requestSend(id);
+      store.draftSent(id);
+      expect(store.getMessage(id)!.attachments.map((entry) => entry.contentId)).toEqual(['pic-1']);
+      expect(store.getMessage(id)!.inlineImages).toEqual(shown);
+    });
+
+    it('closes a forward nobody wrote in without leaving its files behind', () => {
+      const source = add({ hasAttachments: true });
+      store.saveBody(source, { contentType: 'html', content: '<p>Files</p>' }, [
+        { name: 'plan.pdf', contentType: 'application/pdf', size: 40, isInline: false },
+      ]);
+      const { id } = store.createDraft({ kind: 'forward', messageId: source })!;
+      store.closeDraft(id);
+      expect(store.getMessage(id)).toBeNull();
+      expect(db.prepare('SELECT count(*) AS n FROM attachments').get()).toEqual({ n: 1 });
+    });
   });
 
   it('starts no draft without a Drafts folder or a message to answer', () => {

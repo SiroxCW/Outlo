@@ -32,6 +32,7 @@ import { useSettings, type Settings } from './core/useSettings';
 import { useSyncStatus } from './core/useSyncStatus';
 import { t } from './i18n';
 import { FolderPane } from './mail/FolderPane';
+import { useActiveCompose } from './mail/composeActions';
 import { ConversationPane } from './mail/ConversationPane';
 import { MessageList } from './mail/MessageList';
 import { formatSort, parseSort } from './mail/sorting';
@@ -146,6 +147,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
   const { source, state } = useMessageList(folder?.id, filter, view, selectedId);
 
   const opened = useMessage(selectedId);
+  const compose = useActiveCompose();
   const message = selectedId === undefined ? null : opened.message;
 
   // Opening an unread message marks it as read, once per opening. While it stays open, the user
@@ -325,6 +327,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
                 onDemo={setDemo}
                 conversations={conversations}
                 onConversations={setConversations}
+                compose={compose}
               />
             )}
             {session.demo && (

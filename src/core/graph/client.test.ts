@@ -56,6 +56,52 @@ describe('GraphClient', () => {
     expect(tokens).toEqual([]);
   });
 
+  it('deletes with DELETE and takes the empty answer', async () => {
+    const { client, calls } = setup([new Response(null, { status: 204 })]);
+    await client.request('/me/messages/m/attachments/a', { method: 'DELETE' });
+    expect(calls[0]!.init.method).toBe('DELETE');
+  });
+
+  it('uploads a part of a file without the token, and says where the next part starts', async () => {
+    const { client, calls, tokens } = setup([ok({ nextExpectedRanges: ['4-9'] })]);
+    const url = 'https://outlook.office.com/api/upload/session?authtoken=x';
+    expect(await client.uploadPart(url, new Uint8Array([1, 2, 3, 4]), 0, 10)).toEqual({
+      next: 4,
+      location: null,
+    });
+    expect(calls[0]!.init.method).toBe('PUT');
+    expect(headers(calls[0]!)).toEqual({
+      'Content-Type': 'application/octet-stream',
+      'Content-Range': 'bytes 0-3/10',
+    });
+    expect(tokens).toEqual([]);
+  });
+
+  it('brings the address of the new attachment with the last part', async () => {
+    const location =
+      "https://outlook.office.com/api/v2.0/Users('me')/Messages('m')/Attachments('x')";
+    const { client } = setup([
+      new Response(null, { status: 201, headers: { Location: location } }),
+    ]);
+    const url = 'https://outlook.office.com/api/upload/session';
+    expect(await client.uploadPart(url, new Uint8Array([1, 2]), 8, 10)).toEqual({
+      next: null,
+      location,
+    });
+  });
+
+  it('uploads only to a secure address, and a refused upload does not ask to sign in again', async () => {
+    const { client, calls } = setup([fail(401), fail(401)]);
+    await expect(
+      client.uploadPart('http://outlook.office.com/upload', new Uint8Array([1]), 0, 1),
+    ).rejects.toMatchObject({ code: 'ForeignAddress' });
+    expect(calls).toEqual([]);
+    const refused = client.uploadPart('https://outlook.office.com/up', new Uint8Array([1]), 0, 1);
+    await expect(refused).rejects.toBeInstanceOf(GraphError);
+    await expect(refused).rejects.not.toBeInstanceOf(SignInNeededError);
+    await expect(refused).rejects.toMatchObject({ status: 401 });
+  });
+
   it('sends a body as JSON', async () => {
     const { client, calls } = setup([]);
     await client.request('/$batch', { method: 'POST', body: { requests: [] } });

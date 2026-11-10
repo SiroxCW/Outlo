@@ -239,4 +239,38 @@ export const MIGRATIONS: string[] = [
   WHERE remote_id IS NULL AND folder_id IN (SELECT id FROM folders WHERE role = 'drafts');
   UPDATE folders SET sync_link = NULL, sync_pending = 1 WHERE role = 'drafts';
   `,
+
+  // Attachments of drafts. pending says what waits for the provider: 'upload' (added here, the
+  // content is stored until the draft is sent), 'remove' (removed here), 'inherited' (part of a
+  // forward: the provider adds it when it makes the draft), 'refused' (the provider would not
+  // take it, error says why) or 'unused' (a picture that left the text, kept here so undo brings
+  // it back). A large file goes up in parts: upload_url is where, upload_offset how far it got.
+  `
+  ALTER TABLE attachments ADD COLUMN pending TEXT
+    CHECK (pending IN ('upload', 'remove', 'inherited', 'refused', 'unused'));
+  ALTER TABLE attachments ADD COLUMN error TEXT;
+  ALTER TABLE attachments ADD COLUMN upload_url TEXT;
+  ALTER TABLE attachments ADD COLUMN upload_offset INTEGER NOT NULL DEFAULT 0;
+  `,
+
+  // Pictures in the text are shown up to 25 MB, no longer up to 5 MB: texts that left larger
+  // ones out are fetched again. Folders with a sent message that was taken for a draft are read
+  // again from the start, which tells drafts from sent mail.
+  `
+  DELETE FROM message_bodies WHERE message_id IN (
+    SELECT a.message_id FROM attachments a
+      JOIN messages m ON m.id = a.message_id
+      JOIN message_bodies b ON b.message_id = a.message_id
+    WHERE m.remote_id IS NOT NULL AND a.pending IS NULL AND a.content_id IS NOT NULL
+      AND a.size > 5242880 AND a.size <= 26214400
+      AND lower(a.content_type) IN ('image/png', 'image/jpeg', 'image/gif', 'image/webp',
+        'image/bmp')
+      AND b.content_type = 'html' AND instr(b.content, 'cid:' || a.content_id) > 0
+      AND NOT EXISTS (SELECT 1 FROM attachment_contents c WHERE c.attachment_id = a.id)
+      AND NOT EXISTS (SELECT 1 FROM drafts d WHERE d.message_id = a.message_id));
+  UPDATE folders SET sync_link = NULL, sync_pending = 1
+  WHERE coalesce(role, '') NOT IN ('drafts', 'outbox') AND id IN (
+    SELECT m.folder_id FROM messages m WHERE m.is_draft = 1 AND m.remote_id IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM drafts d WHERE d.message_id = m.id));
+  `,
 ];

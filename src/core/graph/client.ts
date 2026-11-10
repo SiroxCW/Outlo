@@ -7,6 +7,7 @@ const MAX_ATTEMPTS = 5;
 const MAX_WAIT = 5 * 60 * 1000;
 const REQUEST_TIMEOUT = 60 * 1000;
 const DOWNLOAD_TIMEOUT = 15 * 60 * 1000;
+const UPLOAD_TIMEOUT = 5 * 60 * 1000;
 
 export class GraphError extends Error {
   constructor(
@@ -35,7 +36,7 @@ export interface GraphClientOptions {
 }
 
 export interface GraphRequest {
-  method?: 'GET' | 'POST' | 'PATCH';
+  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   body?: unknown;
   maxPageSize?: number;
 }
@@ -78,6 +79,54 @@ export class GraphClient {
   // For file contents: the answer is handed out as it is, so it can be read piece by piece.
   download(path: string): Promise<Response> {
     return this.limited(() => this.send(path, {}, DOWNLOAD_TIMEOUT));
+  }
+
+  // Sends a part of a file to the address of an upload session. The address carries its own
+  // permission, so the token does not go along. Next is where the provider wants the next part
+  // to start; the last part brings the address of the new attachment instead.
+  async uploadPart(
+    url: string,
+    part: Uint8Array,
+    offset: number,
+    total: number,
+  ): Promise<{ next: number | null; location: string | null }> {
+    if (!url.startsWith('https://')) {
+      throw new GraphError(0, 'ForeignAddress', 'A file is only uploaded to a secure address');
+    }
+    return this.limited(async () => {
+      const started = performance.now();
+      let response: Response;
+      try {
+        response = await this.options.fetch(url, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'Content-Range': `bytes ${offset}-${offset + part.length - 1}/${total}`,
+          },
+          body: part as BodyInit,
+          signal: AbortSignal.timeout(UPLOAD_TIMEOUT),
+        });
+      } catch (error) {
+        throw new OfflineError(error instanceof Error ? error.message : String(error));
+      }
+      log.debug('Uploaded a part', {
+        status: response.status,
+        bytes: part.length,
+        ms: Math.round(performance.now() - started),
+      });
+      if (!response.ok) {
+        const error = await toError(response);
+        // A refused permission belongs to the session here, not to the sign-in.
+        throw error instanceof SignInNeededError ? new GraphError(401, '', error.message) : error;
+      }
+      const text = await response.text();
+      const ranges = text ? (JSON.parse(text) as { nextExpectedRanges?: string[] }) : {};
+      const start = Number.parseInt(ranges.nextExpectedRanges?.[0] ?? '', 10);
+      return {
+        next: Number.isFinite(start) ? start : null,
+        location: response.headers.get('Location'),
+      };
+    });
   }
 
   private async limited<Result>(run: () => Promise<Result>): Promise<Result> {
