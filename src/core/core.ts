@@ -8,6 +8,7 @@ import {
   MAX_PAGE_SIZE,
   MAX_PICTURE_SIZE,
   MAX_RECIPIENTS,
+  MAX_SUGGESTIONS,
   MAX_TIME_BOUNDARIES,
   PICTURE_TYPES,
   type CoreEvents,
@@ -209,6 +210,15 @@ export function createCore(options: CoreOptions) {
         return store.search(
           check.text(input.query, 'query', 200),
           check.integer(input.limit, 'limit', 1, MAX_PAGE_SIZE),
+        );
+      },
+
+      'people.suggest': (params) => {
+        const input = check.record(params, 'params');
+        return store.suggestPeople(
+          check.id(input.accountId, 'accountId'),
+          check.text(input.query, 'query', 200),
+          check.integer(input.limit, 'limit', 1, MAX_SUGGESTIONS),
         );
       },
 

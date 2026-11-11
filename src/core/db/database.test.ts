@@ -253,6 +253,104 @@ describe('schema', () => {
     ]);
   });
 
+  it('upgrades a version 13 database: people from the mail stored so far, found by their words', () => {
+    const db = new DatabaseSync(':memory:');
+    migrate(db, MIGRATIONS.slice(0, 13));
+    const people = (list: [string, string][]) =>
+      JSON.stringify(list.map(([name, address]) => ({ name, address })));
+    db.exec(`
+      INSERT INTO accounts (id, provider, email, display_name) VALUES (1, 'graph', 'Me@X.example', 'Me');
+      INSERT INTO folders (id, account_id, name, role) VALUES (1, 1, 'Inbox', 'inbox'),
+        (2, 1, 'Sent Items', 'sent');
+      INSERT INTO messages (id, account_id, folder_id, from_name, from_address, to_recipients,
+        cc_recipients, bcc_recipients, received_at, is_draft)
+      VALUES
+        (1, 1, 1, 'Anna', 'anna@x.example', '${people([['Me', 'me@x.example']])}', '[]', '[]', 5, 0),
+        (2, 1, 1, 'Me', 'me@x.example', '${people([['Ben', 'ben@x.example']])}',
+          '${people([['Anna A', 'ANNA@x.example']])}', '${people([['', 'cy@x.example']])}', 7, 0),
+        (3, 1, 2, 'Alias', 'alias@x.example', '${people([['Ben B', ' BEN@x.example ']])}', '[]',
+          '[]', 9, 0),
+        (4, 1, 1, 'Me', 'me@x.example', '${people([['Dora', 'dora@x.example']])}', '[]', '[]', 11, 1),
+        (5, 1, 1, '', '', '[]', '[]', '[]', 13, 0),
+        (6, 1, 1, '', 'anna@x.example', '[]', '[]', '[]', 15, 0);
+    `);
+    migrate(db);
+    expect(
+      db
+        .prepare(
+          'SELECT address, name, sent, received, last_at, name_at FROM people ORDER BY address',
+        )
+        .all(),
+    ).toEqual([
+      { address: 'anna@x.example', name: 'Anna A', sent: 1, received: 2, last_at: 15, name_at: 7 },
+      { address: 'ben@x.example', name: 'Ben B', sent: 2, received: 0, last_at: 9, name_at: 9 },
+      { address: 'cy@x.example', name: '', sent: 1, received: 0, last_at: 7, name_at: 0 },
+    ]);
+    const found = (query: string) =>
+      db
+        .prepare(
+          'SELECT address FROM people WHERE id IN (SELECT rowid FROM people_fts WHERE people_fts MATCH ?) ORDER BY address',
+        )
+        .all(query)
+        .map((row) => row.address);
+    expect(found('"an"*')).toEqual(['anna@x.example']);
+    expect(found('"b"*')).toEqual(['ben@x.example']);
+    // Mail from now on counts as it comes.
+    db.exec(`INSERT INTO messages (account_id, folder_id, from_name, from_address, received_at)
+      VALUES (1, 1, 'Dora D', 'dora@x.example', 20)`);
+    expect(found('"dora"*')).toEqual(['dora@x.example']);
+  });
+
+  it('upgrades a version 14 database: people counted afresh, without addresses for names', () => {
+    const db = new DatabaseSync(':memory:');
+    migrate(db, MIGRATIONS.slice(0, 14));
+    const recipients = (list: [string, string][]) =>
+      JSON.stringify(list.map(([name, address]) => ({ name, address })));
+    db.exec(`
+      INSERT INTO accounts (id, provider, email, display_name) VALUES (1, 'graph', 'me@x.example', 'Me');
+      INSERT INTO folders (id, account_id, name, role) VALUES (1, 1, 'Inbox', 'inbox'),
+        (2, 1, 'Sent Items', 'sent');
+      CREATE TRIGGER people_from_sent_mail AFTER INSERT ON messages BEGIN SELECT 1; END;
+      CREATE TRIGGER people_from_received_mail AFTER INSERT ON messages BEGIN SELECT 1; END;
+      CREATE TRIGGER people_from_sent_draft AFTER UPDATE ON messages BEGIN SELECT 1; END;
+      INSERT INTO people (account_id, address, name, sent) VALUES (1, 'gone@x.example', 'Gone', 1);
+      INSERT INTO messages (id, account_id, folder_id, from_name, from_address, to_recipients,
+        received_at)
+      VALUES (1, 1, 1, '"Paula Kern"', 'paula@x.example', '[]', 5),
+        (2, 1, 2, 'Me', 'me@x.example', '${recipients([['paula@x.example', 'paula@x.example']])}', 9);
+    `);
+    migrate(db);
+    const people = () =>
+      db.prepare('SELECT address, name, sent, received, last_at, name_at FROM people').all();
+    expect(people()).toEqual([
+      {
+        address: 'paula@x.example',
+        name: 'Paula Kern',
+        sent: 1,
+        received: 1,
+        last_at: 9,
+        name_at: 5,
+      },
+    ]);
+    // From now on with the same rules.
+    db.exec(`INSERT INTO messages (account_id, folder_id, from_name, from_address, received_at)
+      VALUES (1, 1, 'paula@x.example', 'paula@x.example', 20)`);
+    expect(people()).toEqual([
+      {
+        address: 'paula@x.example',
+        name: 'Paula Kern',
+        sent: 1,
+        received: 2,
+        last_at: 20,
+        name_at: 5,
+      },
+    ]);
+    const found = db
+      .prepare('SELECT count(*) AS n FROM people_fts WHERE people_fts MATCH \'"kern"* OR "gone"*\'')
+      .get();
+    expect(found).toEqual({ n: 1 });
+  });
+
   it('does not allow the same account of a provider twice', () => {
     const db = new DatabaseSync(':memory:');
     migrate(db);

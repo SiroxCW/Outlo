@@ -58,6 +58,12 @@ interface WaitingChange {
 }
 type WaitingChanges = Partial<Record<OperationKind, WaitingChange>>;
 
+// Senders one cannot write back to, by the part of their address before the "@".
+const NO_REPLY = `(substr(address, 1, instr(address, '@') - 1) GLOB 'no*reply*'
+  OR substr(address, 1, instr(address, '@') - 1) GLOB 'do*not*reply*'
+  OR substr(address, 1, instr(address, '@') - 1) IN ('mailer-daemon', 'postmaster'))`;
+const MONTH = 30 * 24 * 60 * 60 * 1000;
+
 // A draft that does not wait in the Outbox to be sent.
 const IS_DRAFT = `(m.is_draft = 1 AND NOT EXISTS (SELECT 1 FROM drafts d
   WHERE d.message_id = m.id AND d.send_requested_at IS NOT NULL))`;
@@ -603,6 +609,25 @@ export class MailStore {
     )
       .all(...terms.flatMap((term) => [term, term]), limit)
       .map(toSummary);
+  }
+
+  // People for a recipient line whose name or address has words starting with all the words
+  // typed. Matches in the name or before the "@" come before those in the domain alone. Then
+  // those the user wrote to, often and lately first, then those who only wrote to the user,
+  // without senders one cannot answer.
+  suggestPeople(accountId: number, query: string, limit: number, now = Date.now()): Address[] {
+    const terms = toFtsTerms(query);
+    if (terms.length === 0) return [];
+    const matches = 'SELECT rowid FROM people_fts WHERE people_fts MATCH ?';
+    return this.sql(
+      `SELECT name, address FROM people
+       WHERE account_id = ? AND id IN (${matches}) AND (sent > 0 OR NOT ${NO_REPLY})
+       ORDER BY id IN (${matches}) DESC, sent > 0 DESC,
+         (4 * sent + received) / (1.0 + max(0, ? - last_at) / ${MONTH}.0) DESC, last_at DESC, id
+       LIMIT ?`,
+    )
+      .all(accountId, terms.join(' '), `{name local} : (${terms.join(' ')})`, now, limit)
+      .map((row) => ({ name: row.name as string, address: row.address as string }));
   }
 
   // Stored texts in the order of their message IDs, to fill the search index in steps.

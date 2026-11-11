@@ -273,4 +273,164 @@ export const MIGRATIONS: string[] = [
     SELECT m.folder_id FROM messages m WHERE m.is_draft = 1 AND m.remote_id IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM drafts d WHERE d.message_id = m.id));
   `,
+
+  // People to suggest as recipients, learned from the mail here. sent counts how often the user
+  // wrote to an address (To, Cc or Bcc of mail from the account's address or in Sent Items),
+  // received how often it wrote to the user. last_at is the time of the latest such message,
+  // name the latest name given and name_at the time of its message, as mail comes in any order.
+  `
+  CREATE TABLE people (
+    id INTEGER PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    address TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    sent INTEGER NOT NULL DEFAULT 0,
+    received INTEGER NOT NULL DEFAULT 0,
+    last_at INTEGER NOT NULL DEFAULT 0,
+    name_at INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (account_id, address)
+  ) STRICT;
+
+  -- The words of the name, of the address before the "@" (local) and after it (domain), so
+  -- a match in the name or the start of the address can count more than one in the domain.
+  CREATE VIRTUAL TABLE people_fts USING fts5(
+    name, local, domain,
+    content = '', contentless_delete = 1,
+    tokenize = 'unicode61 remove_diacritics 2'
+  );
+  CREATE TRIGGER people_fts_insert AFTER INSERT ON people BEGIN
+    INSERT INTO people_fts (rowid, name, local, domain)
+    VALUES (new.id, new.name, substr(new.address, 1, instr(new.address, '@') - 1),
+      substr(new.address, instr(new.address, '@') + 1));
+  END;
+  CREATE TRIGGER people_fts_delete AFTER DELETE ON people BEGIN
+    DELETE FROM people_fts WHERE rowid = old.id;
+  END;
+  CREATE TRIGGER people_fts_update AFTER UPDATE OF name ON people
+  WHEN old.name IS NOT new.name BEGIN
+    DELETE FROM people_fts WHERE rowid = old.id;
+    INSERT INTO people_fts (rowid, name, local, domain)
+    VALUES (new.id, new.name, substr(new.address, 1, instr(new.address, '@') - 1),
+      substr(new.address, instr(new.address, '@') + 1));
+  END;
+  `,
+
+  // How the people are counted: the mail stored so far here, then by triggers each message as
+  // it is stored, and a draft once it is sent. A name with an "@" is no name: Exchange gives the
+  // address as name to a recipient without one. Quotes around a name go. Counting starts
+  // afresh, also where it ran before.
+  `
+  DROP TRIGGER IF EXISTS people_from_sent_mail;
+  DROP TRIGGER IF EXISTS people_from_received_mail;
+  DROP TRIGGER IF EXISTS people_from_sent_draft;
+  DELETE FROM people;
+
+  INSERT INTO people (account_id, address, name, sent, received, last_at, name_at)
+  SELECT account_id, address,
+    coalesce(substr(max(CASE WHEN name <> '' THEN printf('%020d', at) || name END), 21), ''),
+    sum(sent), sum(1 - sent), max(at), coalesce(max(CASE WHEN name <> '' THEN at END), 0)
+  FROM (
+    SELECT account_id, at, sent, address,
+      CASE WHEN instr(name, '@') > 0 THEN '' ELSE trim(name, ' "''') END AS name
+    FROM (
+      SELECT m.account_id, m.received_at AS at, 1 AS sent,
+        lower(trim(json_extract(r.value, '$.address'))) AS address,
+        coalesce(json_extract(r.value, '$.name'), '') AS name
+      FROM messages m JOIN accounts a ON a.id = m.account_id
+        LEFT JOIN folders f ON f.id = m.folder_id, json_each(m.to_recipients) r
+      WHERE m.is_draft = 0 AND (lower(m.from_address) = lower(a.email) OR f.role IS 'sent')
+      UNION ALL
+      SELECT m.account_id, m.received_at, 1, lower(trim(json_extract(r.value, '$.address'))),
+        coalesce(json_extract(r.value, '$.name'), '')
+      FROM messages m JOIN accounts a ON a.id = m.account_id
+        LEFT JOIN folders f ON f.id = m.folder_id, json_each(m.cc_recipients) r
+      WHERE m.is_draft = 0 AND (lower(m.from_address) = lower(a.email) OR f.role IS 'sent')
+      UNION ALL
+      SELECT m.account_id, m.received_at, 1, lower(trim(json_extract(r.value, '$.address'))),
+        coalesce(json_extract(r.value, '$.name'), '')
+      FROM messages m JOIN accounts a ON a.id = m.account_id
+        LEFT JOIN folders f ON f.id = m.folder_id, json_each(m.bcc_recipients) r
+      WHERE m.is_draft = 0 AND (lower(m.from_address) = lower(a.email) OR f.role IS 'sent')
+      UNION ALL
+      SELECT m.account_id, m.received_at, 0, lower(trim(m.from_address)), m.from_name
+      FROM messages m JOIN accounts a ON a.id = m.account_id
+        LEFT JOIN folders f ON f.id = m.folder_id
+      WHERE m.is_draft = 0 AND NOT (lower(m.from_address) = lower(a.email) OR f.role IS 'sent')
+    )
+  )
+  WHERE instr(address, '@') > 0
+  GROUP BY account_id, address;
+
+  CREATE TRIGGER people_from_sent_mail AFTER INSERT ON messages
+  WHEN new.is_draft = 0 AND (
+    lower(new.from_address) = (SELECT lower(email) FROM accounts WHERE id = new.account_id)
+    OR (SELECT role FROM folders WHERE id = new.folder_id) IS 'sent') BEGIN
+    INSERT INTO people (account_id, address, name, sent, last_at, name_at)
+    SELECT new.account_id, address, name, 1, new.received_at,
+      CASE WHEN name <> '' THEN new.received_at ELSE 0 END
+    FROM (
+      SELECT address,
+        CASE WHEN instr(name, '@') > 0 THEN '' ELSE trim(name, ' "''') END AS name
+      FROM (
+        SELECT lower(trim(json_extract(value, '$.address'))) AS address,
+          coalesce(json_extract(value, '$.name'), '') AS name FROM json_each(new.to_recipients)
+        UNION ALL
+        SELECT lower(trim(json_extract(value, '$.address'))),
+          coalesce(json_extract(value, '$.name'), '') FROM json_each(new.cc_recipients)
+        UNION ALL
+        SELECT lower(trim(json_extract(value, '$.address'))),
+          coalesce(json_extract(value, '$.name'), '') FROM json_each(new.bcc_recipients)))
+    WHERE instr(address, '@') > 0
+    ON CONFLICT (account_id, address) DO UPDATE SET sent = sent + 1,
+      name = CASE WHEN excluded.name <> '' AND excluded.name_at >= name_at
+        THEN excluded.name ELSE name END,
+      name_at = CASE WHEN excluded.name <> '' AND excluded.name_at >= name_at
+        THEN excluded.name_at ELSE name_at END,
+      last_at = max(last_at, excluded.last_at);
+  END;
+  CREATE TRIGGER people_from_received_mail AFTER INSERT ON messages
+  WHEN new.is_draft = 0 AND NOT (
+    lower(new.from_address) = (SELECT lower(email) FROM accounts WHERE id = new.account_id)
+    OR (SELECT role FROM folders WHERE id = new.folder_id) IS 'sent') BEGIN
+    INSERT INTO people (account_id, address, name, received, last_at, name_at)
+    SELECT new.account_id, lower(trim(new.from_address)), name, 1, new.received_at,
+      CASE WHEN name <> '' THEN new.received_at ELSE 0 END
+    FROM (
+      SELECT
+        CASE WHEN instr(new.from_name, '@') > 0 THEN '' ELSE trim(new.from_name, ' "''') END AS name
+    )
+    WHERE instr(new.from_address, '@') > 0
+    ON CONFLICT (account_id, address) DO UPDATE SET received = received + 1,
+      name = CASE WHEN excluded.name <> '' AND excluded.name_at >= name_at
+        THEN excluded.name ELSE name END,
+      name_at = CASE WHEN excluded.name <> '' AND excluded.name_at >= name_at
+        THEN excluded.name_at ELSE name_at END,
+      last_at = max(last_at, excluded.last_at);
+  END;
+  CREATE TRIGGER people_from_sent_draft AFTER UPDATE OF is_draft ON messages
+  WHEN old.is_draft = 1 AND new.is_draft = 0 BEGIN
+    INSERT INTO people (account_id, address, name, sent, last_at, name_at)
+    SELECT new.account_id, address, name, 1, new.received_at,
+      CASE WHEN name <> '' THEN new.received_at ELSE 0 END
+    FROM (
+      SELECT address,
+        CASE WHEN instr(name, '@') > 0 THEN '' ELSE trim(name, ' "''') END AS name
+      FROM (
+        SELECT lower(trim(json_extract(value, '$.address'))) AS address,
+          coalesce(json_extract(value, '$.name'), '') AS name FROM json_each(new.to_recipients)
+        UNION ALL
+        SELECT lower(trim(json_extract(value, '$.address'))),
+          coalesce(json_extract(value, '$.name'), '') FROM json_each(new.cc_recipients)
+        UNION ALL
+        SELECT lower(trim(json_extract(value, '$.address'))),
+          coalesce(json_extract(value, '$.name'), '') FROM json_each(new.bcc_recipients)))
+    WHERE instr(address, '@') > 0
+    ON CONFLICT (account_id, address) DO UPDATE SET sent = sent + 1,
+      name = CASE WHEN excluded.name <> '' AND excluded.name_at >= name_at
+        THEN excluded.name ELSE name END,
+      name_at = CASE WHEN excluded.name <> '' AND excluded.name_at >= name_at
+        THEN excluded.name_at ELSE name_at END,
+      last_at = max(last_at, excluded.last_at);
+  END;
+  `,
 ];

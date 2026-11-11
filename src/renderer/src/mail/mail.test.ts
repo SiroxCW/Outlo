@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { endsAddress, isValidAddress, parseAddresses } from './addresses';
+import { endsAddress, isValidAddress, parseAddresses, takesSuggestion } from './addresses';
 import { createDateGroups } from './dateGroups';
 import { conversationTopic, formatListTime, formatSize } from './format';
 import { createListLayout, expandRow, type ListGroup } from './listLayout';
@@ -221,5 +221,15 @@ describe('addresses as typed', () => {
     expect(isValidAddress('anna@localhost')).toBe(false);
     expect(isValidAddress('Anna Berg')).toBe(false);
     expect(isValidAddress('a b@x.example')).toBe(false);
+  });
+
+  it('takes a suggestion for a name or the start of its address, but keeps a new address', () => {
+    const mira = { name: 'Mira Novak', address: 'mira.novak@larchmont.example' };
+    expect(takesSuggestion('mir', mira)).toBe(true);
+    expect(takesSuggestion('Mira N', mira)).toBe(true);
+    expect(takesSuggestion('mira.novak@larchmont.ex', mira)).toBe(true);
+    expect(takesSuggestion(' Mira.Novak@Larchmont.example ', mira)).toBe(true);
+    expect(takesSuggestion('mira@novak.example', mira)).toBe(false);
+    expect(takesSuggestion('novak@larchmont.example', mira)).toBe(false);
   });
 });

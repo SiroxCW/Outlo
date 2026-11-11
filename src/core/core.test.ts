@@ -307,6 +307,28 @@ describe('core', () => {
     expect(found.length).toBeLessThanOrEqual(5);
   });
 
+  it('suggests people the account wrote with, by the start of their name', async () => {
+    const { client, inbox } = await startSeeded();
+    const [summary] = (
+      await client.request('messages.list', {
+        folderId: inbox.id,
+        filter: 'all',
+        offset: 0,
+        limit: 1,
+      })
+    ).messages;
+    const { accountId, from } = summary!;
+    const first = from.name.split(' ')[0]!;
+    const found = await client.request('people.suggest', {
+      accountId,
+      query: first.slice(0, 3),
+      limit: 50,
+    });
+    expect(found.length).toBeGreaterThan(0);
+    expect(found.length).toBeLessThanOrEqual(50);
+    expect(found).toContainEqual({ name: from.name, address: from.address.toLowerCase() });
+  });
+
   it('finds a message by a word of its text once the text is stored', async () => {
     const { client, inbox } = await startSeeded();
     const [summary] = (
@@ -362,6 +384,12 @@ describe('core', () => {
     await expect(raw('messages.search', { query: 'x'.repeat(300), limit: 5 })).rejects.toThrow(
       'query',
     );
+    const suggest = (params: object) =>
+      raw('people.suggest', { accountId: 1, query: 'an', limit: 5, ...params });
+    await expect(suggest({ accountId: 'all' })).rejects.toThrow('accountId');
+    await expect(suggest({ query: 'x'.repeat(300) })).rejects.toThrow('query');
+    await expect(suggest({ limit: 51 })).rejects.toThrow('limit');
+    await expect(suggest({ limit: 0 })).rejects.toThrow('limit');
     // The database is still intact afterwards.
     await expect(list({})).resolves.toMatchObject({ total: inbox.totalCount });
   });

@@ -261,6 +261,11 @@ export type CoreRequests = {
   // what could not be fetched is left out.
   'images.fetch': { params: { messageId: number; urls: string[] }; result: Record<string, string> };
   'messages.search': { params: { query: string; limit: number }; result: MessageSummary[] };
+  // People to suggest while a recipient is typed, from the mail of the account.
+  'people.suggest': {
+    params: { accountId: number; query: string; limit: number };
+    result: Address[];
+  };
 
   'messages.setRead': { params: { ids: number[]; isRead: boolean }; result: undefined };
   'messages.setFlagged': { params: { ids: number[]; isFlagged: boolean }; result: undefined };
@@ -480,6 +485,8 @@ export interface OutloBridge {
 }
 
 export const MAX_PAGE_SIZE = 500;
+// The most people one request suggests.
+export const MAX_SUGGESTIONS = 50;
 export const MAX_CONVERSATION_SIZE = 500;
 export const MAX_TIME_BOUNDARIES = 32;
 export const MAX_IMAGE_URLS = 100;

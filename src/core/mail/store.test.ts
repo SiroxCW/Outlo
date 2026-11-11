@@ -912,6 +912,181 @@ describe('drafts', () => {
   });
 });
 
+describe('people to suggest', () => {
+  const MONTH = 30 * 24 * 60 * 60 * 1000;
+  const NOW = 100 * MONTH;
+  const me = { name: 'Alex Morgan', address: 'Alex@Mailbox.example' };
+  const person = (name: string, address: string) => ({ name, address });
+  const suggest = (query: string) =>
+    store.suggestPeople(accountId, query, 10, NOW).map((entry) => entry.address);
+  const from = (name: string, address: string, receivedAt = NOW) =>
+    add({ from: person(name, address), receivedAt });
+  const to = (people: { name: string; address: string }[], receivedAt = NOW) =>
+    add({ from: me, to: people, receivedAt });
+  let sent: number;
+
+  beforeEach(() => {
+    const base = { accountId, parentId: null, isFavorite: false };
+    sent = store.insertFolder({ ...base, name: 'Sent Items', role: 'sent', sortOrder: 2 });
+  });
+
+  it('learns whom the user writes to and who writes, and puts those written to first', () => {
+    for (let index = 0; index < 5; index++) from('Anna Berg', 'anna.berg@bluepeak.example');
+    add({
+      from: me,
+      to: [person('Ben Ott', 'ben@bluepeak.example')],
+      cc: [person('Bea Ott', 'bea@bluepeak.example')],
+    });
+    // Also from another address of the user, in Sent Items. The others on received mail do not
+    // count.
+    add({
+      folderId: sent,
+      from: person('Alex', 'alias@mailbox.example'),
+      to: [person('', 'bo@x.example')],
+    });
+    add({ from: person('Cleo', 'cleo@x.example'), to: [me, person('Bert', 'bert@x.example')] });
+    // What is no address does not count.
+    from('', '');
+    to([person('Team', 'Team')]);
+    const noAddress = db.prepare("SELECT count(*) AS n FROM people WHERE instr(address, '@') = 0");
+    expect(noAddress.get()).toEqual({ n: 0 });
+    expect(suggest('b')).toEqual([
+      'ben@bluepeak.example',
+      'bea@bluepeak.example',
+      'bo@x.example',
+      'anna.berg@bluepeak.example',
+    ]);
+  });
+
+  it('finds people by the start of any word of their name or address, in any case and without accents', () => {
+    from('Jürgen Öztürk', 'j.oeztuerk@firma.example');
+    for (const query of ['jur', 'ÖZT', 'oezt', 'firma', 'jürgen öz', 'J. Oez']) {
+      expect(suggest(query), query).toEqual(['j.oeztuerk@firma.example']);
+    }
+    for (const query of ['urgen', 'jürgen anna', ' ; ', ''])
+      expect(suggest(query), query).toEqual([]);
+  });
+
+  it('counts a draft once it is sent, with Cc and Bcc', () => {
+    const base = { accountId, parentId: null, isFavorite: false };
+    store.insertFolder({ ...base, name: 'Drafts', role: 'drafts', sortOrder: 3 });
+    const { id } = store.createDraft({ kind: 'new', accountId })!;
+    store.saveDraft(id, {
+      to: [person('Carla Diaz', 'carla@x.example')],
+      cc: [person('Cem', 'cem@x.example')],
+      bcc: [person('chef@x.example', 'chef@x.example')],
+      subject: 'Plans',
+      text: '<p>Hi</p>',
+    });
+    // A draft does not count yet, nor one written elsewhere, which comes with its recipients.
+    add({ from: me, to: [person('Cora', 'cora@x.example')], isDraft: true });
+    expect(suggest('c')).toEqual([]);
+    store.requestSend(id);
+    store.draftSent(id);
+    expect(store.suggestPeople(accountId, 'c', 10, NOW)).toEqual([
+      { name: 'Carla Diaz', address: 'carla@x.example' },
+      { name: 'Cem', address: 'cem@x.example' },
+      { name: '', address: 'chef@x.example' },
+    ]);
+  });
+
+  it('leaves out senders one cannot answer, unless the user wrote to them', () => {
+    from('Shop', 'noreply@shop.example');
+    from('Bank', 'No-Reply@bank.example');
+    from('News', 'do_not_reply@news.example');
+    from('Server', 'MAILER-DAEMON@server.example');
+    from('Nora', 'nora@x.example');
+    for (const query of ['shop', 'bank', 'news', 'server'])
+      expect(suggest(query), query).toEqual([]);
+    expect(suggest('nora')).toEqual(['nora@x.example']);
+    to([person('Shop', 'noreply@shop.example')]);
+    expect(suggest('shop')).toEqual(['noreply@shop.example']);
+  });
+
+  it('keeps the latest name given, for the address in any case', () => {
+    from('Bertha Berg', 'Anna.Berg@bluepeak.example', NOW - 2 * MONTH);
+    from('', 'anna.berg@bluepeak.example', NOW);
+    from('Anna Maria Berg', ' anna.berg@BLUEPEAK.example ', NOW - MONTH);
+    from('Old Name', 'anna.berg@bluepeak.example', NOW - 1.5 * MONTH);
+    expect(store.suggestPeople(accountId, 'anna', 10, NOW)).toEqual([
+      { name: 'Anna Maria Berg', address: 'anna.berg@bluepeak.example' },
+    ]);
+    // The search follows the name.
+    expect(suggest('maria')).toEqual(['anna.berg@bluepeak.example']);
+    expect(suggest('bertha')).toEqual([]);
+    expect(suggest('old')).toEqual([]);
+  });
+
+  it('takes no address for a name, and no quotes around one', () => {
+    to([person('Paula Kern', 'p.k@x.example')], NOW - MONTH);
+    // Exchange gives the address as the name of a recipient without one.
+    to([person('p.k@x.example', 'p.k@x.example')], NOW);
+    from("'P.K@x.example'", 'p.k@x.example', NOW);
+    from('"Ben Ott"', 'ben@x.example');
+    to([person("'Lea Roth'", 'lea@x.example')]);
+    expect(store.suggestPeople(accountId, 'roth', 10, NOW)).toEqual([
+      { name: 'Lea Roth', address: 'lea@x.example' },
+    ]);
+    expect(store.suggestPeople(accountId, 'kern', 10, NOW)).toEqual([
+      { name: 'Paula Kern', address: 'p.k@x.example' },
+    ]);
+    expect(store.suggestPeople(accountId, 'ben', 10, NOW)).toEqual([
+      { name: 'Ben Ott', address: 'ben@x.example' },
+    ]);
+  });
+
+  it('puts a match in the name or before the "@" before one in the domain alone', () => {
+    for (let index = 0; index < 5; index++)
+      to([person('Nils Ortega', 'nils.ortega@northgate.example')]);
+    from('Nora Fischer', 'nora.fischer@postfach.example');
+    from('', 'nolan@x.example');
+    expect(suggest('no')).toEqual([
+      'nora.fischer@postfach.example',
+      'nolan@x.example',
+      'nils.ortega@northgate.example',
+    ]);
+    expect(suggest('nils north')).toEqual(['nils.ortega@northgate.example']);
+  });
+
+  it('puts those written to often and lately first', () => {
+    for (let index = 0; index < 10; index++)
+      to([person('Paul', 'paul@x.example')], NOW - 10 * MONTH);
+    to([person('Petra', 'petra@x.example')], NOW);
+    to([person('Pia', 'pia@x.example')], NOW - 3 * MONTH);
+    from('Pablo', 'pablo@x.example', NOW);
+    expect(suggest('p')).toEqual([
+      'petra@x.example',
+      'paul@x.example',
+      'pia@x.example',
+      'pablo@x.example',
+    ]);
+    expect(store.suggestPeople(accountId, 'p', 2, NOW)).toHaveLength(2);
+  });
+
+  it('keeps the people of each account apart, and lets them go with it', () => {
+    const other = store.insertAccount('demo', 'kim@other.example', 'Kim', 1);
+    const otherInbox = store.insertFolder({
+      accountId: other,
+      parentId: null,
+      isFavorite: false,
+      name: 'Inbox',
+      role: 'inbox',
+      sortOrder: 0,
+    });
+    add({ accountId: other, folderId: otherInbox, from: person('Olga', 'olga@x.example') });
+    from('Otto', 'otto@x.example');
+    expect(suggest('o')).toEqual(['otto@x.example']);
+    expect(store.suggestPeople(other, 'o', 10, NOW).map((entry) => entry.address)).toEqual([
+      'olga@x.example',
+    ]);
+    store.deleteAllAccounts();
+    expect(db.prepare('SELECT count(*) AS n FROM people').get()).toEqual({ n: 0 });
+    expect(
+      db.prepare("SELECT count(*) AS n FROM people_fts WHERE people_fts MATCH 'o*'").get(),
+    ).toEqual({ n: 0 });
+  });
+});
+
 describe('listSettings', () => {
   it('returns only the settings below a prefix', () => {
     store.setSetting('ui.theme', 'dark');

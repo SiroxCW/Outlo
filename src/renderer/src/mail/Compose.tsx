@@ -456,6 +456,10 @@ function DraftEditor({ draft, size, dark, showFrom, onClosed }: DraftEditorProps
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft.id]);
 
+  // Some more than a line shows, as those already on it are left out there.
+  const suggestPeople = (query: string) =>
+    window.outlo.request('people.suggest', { accountId: draft.accountId, query, limit: 20 });
+
   const setField = <Key extends keyof Fields>(key: Key, value: Fields[Key]) => {
     fields.current = { ...fields.current, [key]: value };
     setValues(fields.current);
@@ -836,6 +840,7 @@ function DraftEditor({ draft, size, dark, showFrom, onClosed }: DraftEditorProps
           value={values.to}
           onChange={(value) => setField('to', value)}
           autoFocus={draft.kind === 'new' || draft.kind === 'forward'}
+          suggest={suggestPeople}
         >
           {!showCc && (
             <Button
@@ -863,6 +868,7 @@ function DraftEditor({ draft, size, dark, showFrom, onClosed }: DraftEditorProps
             label={t('compose.cc')}
             value={values.cc}
             onChange={(value) => setField('cc', value)}
+            suggest={suggestPeople}
           />
         )}
         {showBcc && (
@@ -870,6 +876,7 @@ function DraftEditor({ draft, size, dark, showFrom, onClosed }: DraftEditorProps
             label={t('compose.bcc')}
             value={values.bcc}
             onChange={(value) => setField('bcc', value)}
+            suggest={suggestPeople}
           />
         )}
         <input

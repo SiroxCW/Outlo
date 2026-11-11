@@ -190,6 +190,7 @@ export const en = {
   'compose.from': 'From',
   'compose.to': 'To',
   'compose.cc': 'Cc',
+  'compose.suggestions': 'Suggested people',
   'compose.bcc': 'Bcc',
   'compose.subject': 'Add a subject',
   'compose.text': 'Message text',
