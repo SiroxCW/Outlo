@@ -152,6 +152,12 @@ export const CONTENT_ID = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,99}$/;
 // the provider would not take, or the draft is gone or already being sent.
 export type SendRefusal = 'noRecipients' | 'invalidAddress' | 'attachmentRefused' | 'gone';
 export const MAX_DRAFT_TEXT = 2_000_000;
+// How many seconds a sent message waits before it goes, so the user can undo sending it. The
+// setting "ui.undoSend", as in Outlook up to 10.
+export const UNDO_SEND_SETTING = 'undoSend';
+export const UNDO_SEND_CHOICES = [0, 5, 10] as const;
+export const DEFAULT_UNDO_SEND = 5;
+export const MAX_UNDO_SEND = 10;
 
 // Which part of an inbox is shown: its Focused or its Other tab. Other folders use 'all'.
 export type MessageFilter = 'all' | 'focused' | 'other';
@@ -305,12 +311,15 @@ export type CoreRequests = {
     result: boolean;
   };
   // Saves what the editor has and sends the draft. It waits in the Outbox until the provider
-  // took it. Refused here when nobody would get it or an address is not one: then it stays a
-  // draft and the result says why.
+  // took it, and goes no earlier than after undoMs. Refused here when nobody would get it or an
+  // address is not one: then it stays a draft and the result says why.
   'drafts.send': {
     params: { id: number; content: DraftContent };
-    result: { status: 'sending' } | { status: 'refused'; reason: SendRefusal };
+    result: { status: 'sending'; undoMs: number } | { status: 'refused'; reason: SendRefusal };
   };
+  // Takes a message back from the Outbox, as a draft where it was before. False when it is too
+  // late: the request to send it left already.
+  'drafts.unsend': { params: { id: number }; result: boolean };
 
   'sync.status': { params: undefined; result: AccountSyncStatus[] };
   // Checks all accounts for news right away.
@@ -328,6 +337,8 @@ export type CoreEvents = {
   'messages.changed': { folderIds: number[] };
   'settings.changed': undefined;
   'sync.changed': AccountSyncStatus[];
+  // The provider refused to send a message. It is a draft again, with the reason.
+  'drafts.refused': { id: number };
 };
 
 export type CoreEvent = {

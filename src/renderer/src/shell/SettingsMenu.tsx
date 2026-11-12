@@ -19,8 +19,8 @@ import {
   SettingsRegular,
   WindowRegular,
 } from '@fluentui/react-icons';
-import type { TitleBarStyle } from '@shared/api';
-import { t } from '../i18n';
+import { UNDO_SEND_CHOICES, type TitleBarStyle } from '@shared/api';
+import { t, type TextKey } from '../i18n';
 import { THEME_CHOICES, THEME_LABELS, type ThemeChoice } from '../theme';
 
 interface SettingsMenuProps {
@@ -32,14 +32,25 @@ interface SettingsMenuProps {
   onDemo(demo: boolean): void;
   conversations: boolean;
   onConversations(on: boolean): void;
+  // Seconds a sent message waits, so it can be taken back.
+  undoSend: number;
+  onUndoSend(seconds: number): void;
   // The menu opens over the place of a web account, which has to step aside meanwhile.
   onOpenChange(open: boolean): void;
 }
 
-// The settings of the View tab, also reachable while an account in web mode hides the ribbon.
+const UNDO_LABELS: Record<(typeof UNDO_SEND_CHOICES)[number], TextKey> = {
+  0: 'settings.undoOff',
+  5: 'settings.undo5',
+  10: 'settings.undo10',
+};
+
+// The settings of the View tab, also reachable while an account in web mode hides the ribbon,
+// and how long a sent message can be taken back.
 export function SettingsMenu(props: SettingsMenuProps) {
   const checked = {
     theme: [props.theme],
+    undo: [String(props.undoSend)],
     window: props.titleBar === 'native' ? ['native'] : [],
     session: props.demo ? ['demo'] : [],
     list: props.conversations ? ['conversations'] : [],
@@ -53,6 +64,7 @@ export function SettingsMenu(props: SettingsMenuProps) {
         if (name === 'window') props.onTitleBar(on ? 'native' : 'custom');
         if (name === 'session') props.onDemo(on);
         if (name === 'list') props.onConversations(on);
+        if (name === 'undo') props.onUndoSend(Number(checkedItems[0]));
       }}
       onOpenChange={(_event, data) => props.onOpenChange(data.open)}
       positioning={{ position: 'below', align: 'end' }}
@@ -70,6 +82,15 @@ export function SettingsMenu(props: SettingsMenuProps) {
             {THEME_CHOICES.map((choice) => (
               <MenuItemRadio key={choice} name="theme" value={choice}>
                 {t(THEME_LABELS[choice])}
+              </MenuItemRadio>
+            ))}
+          </MenuGroup>
+          <MenuDivider />
+          <MenuGroup>
+            <MenuGroupHeader>{t('settings.undoSend')}</MenuGroupHeader>
+            {UNDO_SEND_CHOICES.map((seconds) => (
+              <MenuItemRadio key={seconds} name="undo" value={String(seconds)}>
+                {t(UNDO_LABELS[seconds])}
               </MenuItemRadio>
             ))}
           </MenuGroup>

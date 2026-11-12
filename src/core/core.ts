@@ -1,6 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import {
   CONTENT_ID,
+  DEFAULT_UNDO_SEND,
   MAX_ATTACHMENT_SIZE,
   MAX_DRAFT_TEXT,
   MAX_FILES_AT_ONCE,
@@ -10,7 +11,9 @@ import {
   MAX_RECIPIENTS,
   MAX_SUGGESTIONS,
   MAX_TIME_BOUNDARIES,
+  MAX_UNDO_SEND,
   PICTURE_TYPES,
+  UNDO_SEND_SETTING,
   type CoreEvents,
   type CoreRequests,
   type DraftContent,
@@ -126,6 +129,10 @@ export function createCore(options: CoreOptions) {
   const untouched = store.removeUntouchedDrafts();
   if (untouched.length > 0)
     log.info('Removed drafts nobody wrote in', { folders: untouched.length });
+  // The demo has no provider: its mail counts as sent once the time to undo it has passed. What
+  // waited when the app closed counts as sent now.
+  for (const id of store.waitingToSend('demo')) store.draftSent(id);
+  const demoSending = new Map<number, ReturnType<typeof setTimeout>>();
   // Until it is done, search finds texts stored before this start by their headers only.
   const textsIndexed = indexStoredTexts(store, () => closed).catch((error) =>
     log.error('Indexing the stored texts failed', {}, error),
@@ -371,16 +378,25 @@ export function createCore(options: CoreOptions) {
           return { status: 'refused', reason: 'attachmentRefused' } as const;
         }
         const accountId = draft?.accountId;
-        const requested = store.requestSend(id);
+        const delay = undoDelay();
+        const requested = store.requestSend(id, Date.now(), delay);
         if (!requested || accountId === undefined) {
           return { status: 'refused', reason: 'gone' } as const;
         }
-        // The demo has no provider and sends nothing: its mail counts as sent at once.
-        const demo = store.getAccount(accountId)?.provider === 'demo';
-        const sent = demo ? store.draftSent(id) : [];
-        announce([...new Set([...requested, ...sent])], true);
+        announce(requested, true);
+        if (store.getAccount(accountId)?.provider === 'demo') sendInDemo(id, delay);
         engine?.sendChanges();
-        return { status: 'sending' } as const;
+        return { status: 'sending', undoMs: delay } as const;
+      },
+
+      'drafts.unsend': (params) => {
+        const id = check.id(check.record(params, 'params').id, 'id');
+        const folderIds = store.unsend(id);
+        if (!folderIds) return false;
+        announce(folderIds, true);
+        // A version the provider does not have yet goes there as a draft.
+        engine?.sendChanges();
+        return true;
       },
 
       'sync.status': () => engine?.status() ?? [],
@@ -459,6 +475,23 @@ export function createCore(options: CoreOptions) {
     if (countsChanged) server.emit('folders.changed', undefined);
   }
 
+  // How long a sent message waits, so the user can take it back. A setting of the UI.
+  function undoDelay(): number {
+    const value = store.getSetting(`${UI_SETTINGS}${UNDO_SEND_SETTING}`);
+    const seconds = value !== null && /^\d{1,2}$/.test(value) ? Number(value) : DEFAULT_UNDO_SEND;
+    return Math.min(seconds, MAX_UNDO_SEND) * 1000;
+  }
+
+  function sendInDemo(id: number, delay: number): void {
+    clearTimeout(demoSending.get(id));
+    const send = () => {
+      demoSending.delete(id);
+      if (!closed && store.getDraftToSend(id)?.sending) announce(store.draftSent(id), true);
+    };
+    if (delay === 0) send();
+    else demoSending.set(id, setTimeout(send, delay));
+  }
+
   // Fills an empty database with demo data. Runs in batches, so requests are answered meanwhile.
   function seedDemoData(): Promise<void> {
     if (store.getSetting(DEMO_SEEDED) === '1') return seeding;
@@ -511,6 +544,7 @@ export function createCore(options: CoreOptions) {
           foldersChanged: () => server.emit('folders.changed', undefined),
           messagesChanged: (folderIds) => server.emit('messages.changed', { folderIds }),
           statusChanged: () => engine && server.emit('sync.changed', engine.status()),
+          sendRefused: (ids) => ids.forEach((id) => server.emit('drafts.refused', { id })),
         },
       });
       engine.refresh();
@@ -520,6 +554,7 @@ export function createCore(options: CoreOptions) {
     textsIndexed,
     close(): void {
       closed = true;
+      for (const timer of demoSending.values()) clearTimeout(timer);
       engine?.stop();
       db.close();
     },

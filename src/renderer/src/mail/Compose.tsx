@@ -194,6 +194,12 @@ function keepOpen(id: number): void {
   closing.delete(id);
 }
 
+// A message just sent, and how long it can still be taken back.
+export interface SentMessage {
+  id: number;
+  undoMs: number;
+}
+
 interface ComposeProps {
   // The ID of the draft's message.
   id: number;
@@ -203,7 +209,7 @@ interface ComposeProps {
   // Set when the user has more than one account, so it is clear which one writes.
   showFrom: boolean;
   // The draft was sent or thrown away. Its source is the message it answered, if that is stored.
-  onClosed(sourceId: number | null): void;
+  onClosed(sourceId: number | null, sent?: SentMessage): void;
 }
 
 const refusal = (reason: SendRefusal) =>
@@ -742,7 +748,7 @@ function DraftEditor({ draft, size, dark, showFrom, onClosed }: DraftEditorProps
       .request('drafts.send', { id: draft.id, content: next })
       .catch(() => undefined);
     if (result?.status === 'sending') {
-      onClosed(draft.sourceId);
+      onClosed(draft.sourceId, { id: draft.id, undoMs: result.undoMs });
       return;
     }
     // Still a draft, which the editor goes on saving.

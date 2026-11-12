@@ -8,17 +8,19 @@ import {
   tokens,
 } from '@fluentui/react-components';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type {
-  Account,
-  CoreRequests,
-  FolderRole,
-  ListFilter,
-  MessageFilter,
-  MoveRole,
-  ResponseKind,
-  SessionInfo,
-  TitleBarStyle,
-  WebModule,
+import {
+  DEFAULT_UNDO_SEND,
+  UNDO_SEND_SETTING,
+  type Account,
+  type CoreRequests,
+  type FolderRole,
+  type ListFilter,
+  type MessageFilter,
+  type MoveRole,
+  type ResponseKind,
+  type SessionInfo,
+  type TitleBarStyle,
+  type WebModule,
 } from '@shared/api';
 import { AddAccountDialog } from './accounts/AddAccountDialog';
 import { RemoveAccountDialog } from './accounts/RemoveAccountDialog';
@@ -33,11 +35,13 @@ import { useSyncStatus } from './core/useSyncStatus';
 import { t } from './i18n';
 import { FolderPane } from './mail/FolderPane';
 import { useActiveCompose } from './mail/composeActions';
+import type { SentMessage } from './mail/Compose';
 import { ConversationPane } from './mail/ConversationPane';
 import { MessageList } from './mail/MessageList';
 import { formatSort, parseSort } from './mail/sorting';
 import { ReadingPane } from './mail/ReadingPane';
 import { SearchResults } from './mail/SearchResults';
+import { useSendNotices } from './mail/SendNotices';
 import { AppBar } from './shell/AppBar';
 import { Ribbon } from './shell/Ribbon';
 import { SettingsMenu } from './shell/SettingsMenu';
@@ -218,12 +222,17 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
     if (id !== null) setSelection({ id, child: false });
   };
   const respond = (kind: ResponseKind, messageId: number) => void startDraft({ kind, messageId });
+  // A message taken back, or refused by the provider, opens as a draft again.
+  const notices = useSendNotices((id) => setSelection({ id, child: false }), selectedId);
+  const undoSend = Number(settings.get(UNDO_SEND_SETTING, String(DEFAULT_UNDO_SEND)));
   const reading = {
     showFrom: mailAccounts.length > 1,
     onRespond: respond,
     // After a draft was sent or thrown away, the message it answered is shown again.
-    onClosed: (sourceId: number | null) =>
-      setSelection(sourceId === null ? undefined : { id: sourceId, child: false }),
+    onClosed: (sourceId: number | null, sent?: SentMessage) => {
+      setSelection(sourceId === null ? undefined : { id: sourceId, child: false });
+      if (sent) notices.sent(sent.id, sent.undoMs);
+    },
   };
 
   // An account in web mode is shown when the user picked it, or when there is no mail to show.
@@ -264,6 +273,8 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
             onDemo={setDemo}
             conversations={conversations}
             onConversations={setConversations}
+            undoSend={undoSend}
+            onUndoSend={(seconds) => settings.set(UNDO_SEND_SETTING, String(seconds))}
             onOpenChange={setSettingsOpen}
           />
         </TitleBar>
@@ -475,6 +486,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
           onClose={() => setRemoving(undefined)}
         />
       )}
+      {notices.toaster}
     </FluentProvider>
   );
 }

@@ -267,13 +267,19 @@ async function wasSent(client: GraphClient, remoteId: string): Promise<boolean> 
 }
 
 // Sends a draft the user sent here: first the provider gets the latest version, then the
-// request to send it. A draft is sent at most once. Returns the folders whose content changed.
+// request to send it. A draft is sent at most once. Returns the folders whose content changed;
+// a message the provider refused goes to refused.
 async function sendThere(
   client: GraphClient,
   store: MailStore,
   draft: DraftToSend,
+  refused: number[],
 ): Promise<number[]> {
   const { accountId, messageId } = draft;
+  const refuse = (reason: string) => {
+    refused.push(messageId);
+    return store.sendRefused(messageId, reason);
+  };
   if (draft.sendAttempted && draft.remoteId !== null && (await wasSent(client, draft.remoteId))) {
     log.info('A message was sent before the answer was lost', { account: accountId });
     return store.draftSent(messageId);
@@ -296,10 +302,7 @@ async function sendThere(
     log.warn('A message is not sent with an attachment the provider refused', {
       account: accountId,
     });
-    return [
-      ...saved,
-      ...store.sendRefused(messageId, `${current.refused.name}: ${current.refused.error}`),
-    ];
+    return [...saved, ...refuse(`${current.refused.name}: ${current.refused.error}`)];
   }
   store.sendAttempted(messageId);
   try {
@@ -316,7 +319,7 @@ async function sendThere(
     }
     if (isRefusal(error)) {
       log.warn('The provider refused to send a message', { account: accountId }, error);
-      return store.sendRefused(messageId, error.message);
+      return refuse(error.message);
     }
     throw error;
   }
@@ -336,16 +339,19 @@ export async function sendDrafts(
   const due = store.listDueDrafts(accountId, now, ROUND_SIZE);
   if (due.length === 0) return null;
   const changed = new Set<number>();
+  const refusedIds: number[] = [];
   for (const draft of due) {
     try {
       if (draft.sending) {
-        for (const folderId of await sendThere(client, store, draft)) changed.add(folderId);
+        for (const folderId of await sendThere(client, store, draft, refusedIds)) {
+          changed.add(folderId);
+        }
       } else {
         for (const folderId of await saveThere(client, store, draft)) changed.add(folderId);
       }
     } catch (error) {
       if (error instanceof OfflineError || error instanceof SignInNeededError) {
-        return { changedFolderIds: [...changed], error };
+        return { changedFolderIds: [...changed], error, refusedIds };
       }
       const wait = Math.min(15 * SECOND * 2 ** draft.attempts, 10 * MINUTE);
       store.delayDraft(draft.messageId, now + wait);
@@ -356,5 +362,5 @@ export async function sendDrafts(
       );
     }
   }
-  return { changedFolderIds: [...changed] };
+  return { changedFolderIds: [...changed], refusedIds };
 }

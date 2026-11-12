@@ -64,6 +64,16 @@ export const en = {
 
   'settings.openLogs': 'Open log folder',
   'settings.title': 'Settings',
+  'settings.undoSend': 'Undo send',
+  'settings.undoOff': 'Off',
+  'settings.undo5': '5 seconds',
+  'settings.undo10': '10 seconds',
+  'sending.sending': 'Sending...',
+  'sending.undo': 'Undo',
+  'sending.tooLate': 'Too late to undo. The message is on its way.',
+  'sending.refused': "A message wasn't sent",
+  'sending.open': 'Open',
+  'sending.dismiss': 'Dismiss',
 
   'welcome.title': 'Welcome to Outlo Mail',
   'welcome.text': 'Add your first account to get started. Your mail stays on this computer.',

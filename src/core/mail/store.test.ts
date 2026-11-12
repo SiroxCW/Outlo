@@ -1095,3 +1095,25 @@ describe('listSettings', () => {
     expect(store.listSettings('ui.')).toEqual({ 'ui.theme': 'dark', 'ui.listWidth': '400' });
   });
 });
+
+describe('waiting to send', () => {
+  it('lists the messages that wait to be sent, by the provider of their account', () => {
+    const other = store.insertAccount('graph', 'b@x.example', 'B', 1);
+    const base = { parentId: null, isFavorite: false, name: 'Drafts', role: 'drafts' as const };
+    store.insertFolder({ ...base, accountId, sortOrder: 2 });
+    store.insertFolder({ ...base, accountId: other, sortOrder: 0 });
+    const [mine, theirs, unsent] = [accountId, other, accountId].map(
+      (owner) => store.createDraft({ kind: 'new', accountId: owner })!.id,
+    );
+    const to = [{ name: '', address: 'c@x.example' }];
+    for (const id of [mine!, theirs!, unsent!]) {
+      store.saveDraft(id, { to, cc: [], bcc: [], subject: 'Hi', text: '<p>Hi</p>' });
+    }
+    store.requestSend(mine!);
+    store.requestSend(theirs!);
+    expect(store.waitingToSend('demo')).toEqual([mine]);
+    expect(store.waitingToSend('graph')).toEqual([theirs]);
+    store.unsend(mine!);
+    expect(store.waitingToSend('demo')).toEqual([]);
+  });
+});

@@ -36,6 +36,7 @@ function createSync(): AccountSync {
       foldersChanged: () => events.push('folders'),
       messagesChanged: (ids) => events.push(`messages:${ids.join(',')}`),
       statusChanged: () => events.push('status'),
+      sendRefused: (ids) => events.push(`refused:${ids.join(',')}`),
     },
   });
 }
@@ -1413,10 +1414,13 @@ describe('sending', () => {
     const { id } = store.createDraft({ kind: 'new', accountId })!;
     store.saveDraft(id, content('<p>Hello</p>'));
     store.requestSend(id);
+    events = [];
     await settle(sync);
     expect(graph.sent).toEqual([]);
     expect(listed('Entwürfe')).toEqual([{ id, isDraft: true }]);
     expect(store.getDraft(id)!.sendError).toBe('The recipient is not valid');
+    // The UI tells the user, whose editor may have closed long ago.
+    expect(events).toContain(`refused:${id}`);
     expect(store.hasDraftsToSend(accountId)).toBe(false);
 
     graph.intercept = undefined;
@@ -1450,6 +1454,86 @@ describe('sending', () => {
     await settle(sync);
     expect(listed('Postausgang')).toEqual([{ id, isDraft: false }]);
     expect(listed('Entwürfe')).toEqual([]);
+  });
+
+  it('waits the time to undo before it sends, and sends nothing taken back meanwhile', async () => {
+    const SECOND = 1000;
+    const sync = createSync();
+    await settle(sync);
+    const { id } = store.createDraft({ kind: 'new', accountId })!;
+    store.saveDraft(id, content('<p>Maybe</p>'));
+    await settle(sync);
+    const remoteId = remoteIdOf(id)!;
+
+    store.saveDraft(id, content('<p>Not yet</p>'));
+    store.requestSend(id, now, 10 * SECOND);
+    await settle(sync);
+    expect(graph.sent).toEqual([]);
+    expect(graph.body(remoteId)!.content).not.toContain('Not yet');
+    expect(listed('Postausgang')).toEqual([{ id, isDraft: false }]);
+    // The sync wakes when the time is up.
+    expect(await sync.stepSafely()).toBe(10 * SECOND);
+
+    // Taken back, it is a draft where it was, and the provider gets it as a draft.
+    expect(store.unsend(id)!.sort()).toEqual(
+      [folder('Entwürfe').id, folder('Postausgang').id].sort(),
+    );
+    expect(listed('Entwürfe')).toEqual([{ id, isDraft: true }]);
+    expect(listed('Postausgang')).toEqual([]);
+    expect(store.getDraft(id)).toMatchObject({ sendError: null, text: '<p>Not yet</p>' });
+    expect(store.unsend(id)).toBeNull();
+    await settle(sync);
+    now += 10 * SECOND;
+    await settle(sync);
+    expect(graph.sent).toEqual([]);
+    expect(graph.body(remoteId)!.content).toContain('Not yet');
+
+    // Sent again, it goes once its time is up.
+    store.requestSend(id, now, 5 * SECOND);
+    now += 4 * SECOND;
+    await settle(sync);
+    expect(graph.sent).toEqual([]);
+    now += SECOND;
+    await settle(sync);
+    expect(graph.sent).toEqual([remoteId]);
+    expect(store.unsend(id)).toBeNull();
+    expect(listed('Gesendete Elemente')).toEqual([{ id, isDraft: false }]);
+  });
+
+  it('takes a message back while its last version goes up, but not once the request to send left', async () => {
+    const sync = createSync();
+    await settle(sync);
+    const { id } = store.createDraft({ kind: 'new', accountId })!;
+    store.saveDraft(id, content('<p>First</p>'));
+    await settle(sync);
+    const remoteId = remoteIdOf(id)!;
+    const answers: (number[] | null)[] = [];
+    let takeBackOn: string | undefined = 'PATCH';
+    graph.intercept = (url, method) => {
+      const sending = url.pathname.endsWith('/send');
+      if (method === takeBackOn && (method === 'PATCH' || sending)) {
+        takeBackOn = undefined;
+        answers.push(store.unsend(id));
+      }
+      return undefined;
+    };
+
+    store.saveDraft(id, content('<p>Second</p>'));
+    store.requestSend(id);
+    await settle(sync);
+    expect(answers).toHaveLength(1);
+    expect(answers[0]).not.toBeNull();
+    expect(graph.sent).toEqual([]);
+    expect(graph.body(remoteId)!.content).toContain('Second');
+    expect(listed('Entwürfe')).toEqual([{ id, isDraft: true }]);
+
+    takeBackOn = 'POST';
+    store.requestSend(id);
+    await settle(sync);
+    expect(answers).toHaveLength(2);
+    expect(answers[1]).toBeNull();
+    expect(graph.sent).toEqual([remoteId]);
+    expect(listed('Gesendete Elemente')).toEqual([{ id, isDraft: false }]);
   });
 
   it('stops sending a message taken out of the Outbox', async () => {
@@ -1798,9 +1882,11 @@ describe('attachments', () => {
           )
         : undefined;
     store.requestSend(id);
+    events = [];
     await settle(sync);
 
     expect(graph.sent).toEqual([]);
+    expect(events).toContain(`refused:${id}`);
     expect(store.draftAttachments(id)).toMatchObject([
       { name: 'tool.exe', state: 'refused', error: 'Blocked type' },
     ]);

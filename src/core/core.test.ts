@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
   CoreEvent,
   CoreEvents,
@@ -151,7 +151,7 @@ describe('core', () => {
     expect(await client.request('drafts.open', { id: inbox.id + 9_999_999 })).toBeNull();
   });
 
-  it('sends a draft only with recipients that are addresses, and in the demo at once', async () => {
+  it('sends a draft only with recipients that are addresses, and can take it back', async () => {
     const { client, inbox, folders } = await startSeeded();
     const [source] = (
       await client.request('messages.list', {
@@ -180,8 +180,23 @@ describe('core', () => {
       (folder) => folder.role === 'sent' && folder.accountId === inbox.accountId,
     )!;
     const right = { ...content, to: draft.to };
+    // It waits 5 seconds, unless the user chose another time. Meanwhile it can be taken back.
     expect(await client.request('drafts.send', { id, content: right })).toEqual({
       status: 'sending',
+      undoMs: 5000,
+    });
+    const isDraft = async () => (await client.request('messages.get', { id }))!.isDraft;
+    expect(await isDraft()).toBe(false);
+    expect(await client.request('drafts.unsend', { id })).toBe(true);
+    expect(await isDraft()).toBe(true);
+    expect((await client.request('drafts.open', { id }))!.text).toBe('<p>Thanks</p>');
+    expect(await client.request('drafts.unsend', { id })).toBe(false);
+
+    // Without the time to undo, the demo counts it as sent at once.
+    await client.request('settings.set', { key: 'ui.undoSend', value: '0' });
+    expect(await client.request('drafts.send', { id, content: right })).toEqual({
+      status: 'sending',
+      undoMs: 0,
     });
     expect(await client.request('drafts.open', { id })).toBeNull();
     const [first] = (
@@ -197,6 +212,88 @@ describe('core', () => {
       status: 'refused',
       reason: 'gone',
     });
+    expect(await client.request('drafts.unsend', { id })).toBe(false);
+  });
+
+  it('sends in the demo once the time to undo set by the user is up, also after a restart', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'outlo-undo-'));
+    const databasePath = join(directory, 'mail.db');
+    try {
+      const core = createCore({ databasePath, demo: DEMO });
+      const [uiSide, coreSide] = createEndpointPair();
+      core.connect(coreSide);
+      const client = createClient<CoreRequests, CoreEvents>(uiSide);
+      await core.seedDemoData();
+      const folders = await client.request('folders.list', undefined);
+      const inbox = folders.find((folder) => folder.role === 'inbox')!;
+      const sent = folders.find(
+        (folder) => folder.role === 'sent' && folder.accountId === inbox.accountId,
+      )!;
+      const content = {
+        to: [{ name: '', address: 'a@b.example' }],
+        cc: [],
+        bcc: [],
+        subject: 'Later',
+        text: '<p>Hi</p>',
+      };
+      const write = async () =>
+        (await client.request('drafts.create', { kind: 'new', accountId: inbox.accountId }))!;
+      const send = (id: number) => client.request('drafts.send', { id, content });
+      const isSent = async (id: number) =>
+        (await client.request('messages.get', { id }))!.folderId === sent.id;
+
+      // What is no time the user could have chosen counts as 5 seconds, more as 10.
+      await client.request('settings.set', { key: 'ui.undoSend', value: 'soon' });
+      const first = await write();
+      expect(await send(first)).toEqual({ status: 'sending', undoMs: 5000 });
+      expect(await client.request('drafts.unsend', { id: first })).toBe(true);
+      await client.request('settings.set', { key: 'ui.undoSend', value: '99' });
+      expect(await send(first)).toEqual({ status: 'sending', undoMs: 10_000 });
+      expect(await client.request('drafts.unsend', { id: first })).toBe(true);
+
+      await client.request('settings.set', { key: 'ui.undoSend', value: '10' });
+      let waiting = 0;
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        await send(first);
+        await vi.advanceTimersByTimeAsync(6000);
+        // Taken back and sent again, it waits the full time again.
+        expect(await client.request('drafts.unsend', { id: first })).toBe(true);
+        await send(first);
+        await vi.advanceTimersByTimeAsync(9999);
+        expect(await isSent(first)).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await isSent(first)).toBe(true);
+        expect(await client.request('drafts.unsend', { id: first })).toBe(false);
+
+        // Taken back, it stays a draft.
+        const second = await write();
+        await send(second);
+        expect(await client.request('drafts.unsend', { id: second })).toBe(true);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(await isSent(second)).toBe(false);
+
+        // One that waits when the app closes is sent at the next start.
+        await send(second);
+        waiting = second;
+        core.close();
+        await vi.advanceTimersByTimeAsync(10_000);
+      } finally {
+        vi.useRealTimers();
+      }
+      const again = createCore({ databasePath, demo: DEMO });
+      cores.push(again);
+      const [uiAgain, coreAgain] = createEndpointPair();
+      again.connect(coreAgain);
+      const after = createClient<CoreRequests, CoreEvents>(uiAgain);
+      expect(await after.request('messages.get', { id: waiting })).toMatchObject({
+        folderId: sent.id,
+        isDraft: false,
+      });
+      expect(await after.request('drafts.unsend', { id: waiting })).toBe(false);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it('attaches files to a draft within the limits, and tells the UI', async () => {
@@ -390,6 +487,7 @@ describe('core', () => {
     await expect(suggest({ query: 'x'.repeat(300) })).rejects.toThrow('query');
     await expect(suggest({ limit: 51 })).rejects.toThrow('limit');
     await expect(suggest({ limit: 0 })).rejects.toThrow('limit');
+    await expect(raw('drafts.unsend', { id: 'last' })).rejects.toThrow('id');
     // The database is still intact afterwards.
     await expect(list({})).resolves.toMatchObject({ total: inbox.totalCount });
   });
@@ -566,6 +664,38 @@ describe('mail sync', () => {
       { accountId: id, state: 'idle', message: null },
     ]);
     expect(JSON.stringify(events)).not.toContain('secret-token');
+  });
+
+  it('waits the time to undo before it sends, and tells the UI when the provider refuses', async () => {
+    const { graph, client, host, events, waitFor } = await startWithGraph();
+    graph.addFolder('Drafts', { wellKnown: 'drafts' });
+    const { id: accountId } = await host.request('accounts.add', account);
+    await waitFor('idle');
+    const id = (await client.request('drafts.create', { kind: 'new', accountId }))!;
+    const to = [{ name: '', address: 'b@c.example' }];
+    const content = { to, cc: [], bcc: [], subject: 'Soon', text: '<p>Hi</p>' };
+    expect(await client.request('drafts.send', { id, content })).toEqual({
+      status: 'sending',
+      undoMs: 5000,
+    });
+    for (let tries = 0; tries < 50; tries++) await settle();
+    expect(graph.sent).toEqual([]);
+    expect(await client.request('drafts.unsend', { id })).toBe(true);
+
+    graph.intercept = (url, method) =>
+      method === 'POST' && url.pathname.endsWith('/send')
+        ? new Response(JSON.stringify({ error: { code: 'Test', message: 'No' } }), {
+            status: 400,
+          })
+        : undefined;
+    await client.request('settings.set', { key: 'ui.undoSend', value: '0' });
+    await client.request('drafts.send', { id, content });
+    const refused = () => events.some((event) => event.type === 'drafts.refused');
+    for (let tries = 0; tries < 200 && !refused(); tries++) await settle();
+    expect(events.filter((event) => event.type === 'drafts.refused')).toEqual([
+      { type: 'drafts.refused', payload: { id } },
+    ]);
+    expect(graph.sent).toEqual([]);
   });
 
   it('does not send a draft with a file the provider refused', async () => {

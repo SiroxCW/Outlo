@@ -1665,6 +1665,17 @@ export class MailStore {
     });
   }
 
+  // The messages that wait in the Outbox to be sent, of the accounts of a provider.
+  waitingToSend(provider: string): number[] {
+    return this.sql(
+      `SELECT d.message_id FROM drafts d JOIN messages m ON m.id = d.message_id
+       JOIN accounts a ON a.id = m.account_id
+       WHERE a.provider = ? AND d.send_requested_at IS NOT NULL ORDER BY d.message_id`,
+    )
+      .all(provider)
+      .map((row) => row.message_id as number);
+  }
+
   hasDraftsToSend(accountId: number): boolean {
     return this.nextDraftAt(accountId) !== null;
   }
@@ -1790,8 +1801,9 @@ export class MailStore {
   }
 
   // The user sends the draft. It waits in the Outbox until the provider took it, also while
-  // offline. Returns the folders whose content changed, or null when there is no such draft.
-  requestSend(id: number, now = Date.now()): number[] | null {
+  // offline, and goes no earlier than after the delay, so the user can take it back meanwhile.
+  // Returns the folders whose content changed, or null when there is no such draft.
+  requestSend(id: number, now = Date.now(), delay = 0): number[] | null {
     return this.transaction(() => {
       const row = this.sql(
         `SELECT m.account_id, m.folder_id, m.is_read FROM drafts d
@@ -1803,8 +1815,8 @@ export class MailStore {
       const folderIds = new Set(this.threadFolders(id));
       this.sql(
         `UPDATE drafts SET send_requested_at = ?, send_folder_id = ?, send_attempted = 0,
-           send_error = NULL, attempts = 0, next_attempt_at = 0 WHERE message_id = ?`,
-      ).run(now, from, id);
+           send_error = NULL, attempts = 0, next_attempt_at = ? WHERE message_id = ?`,
+      ).run(now, from, delay > 0 ? now + delay : 0, id);
       const outbox = this.sql(
         "SELECT id, sync_round FROM folders WHERE account_id = ? AND role = 'outbox'",
       ).get(row.account_id as number);
@@ -1887,15 +1899,28 @@ export class MailStore {
   // The provider refused to send the message. It goes back to where it waited before, as a
   // draft again, with the reason for the user.
   sendRefused(messageId: number, reason: string): number[] {
+    return this.takeBack(messageId, reason) ?? [];
+  }
+
+  // The user takes back a message that waits to be sent. Null when it is too late: the request
+  // to send it left, or it is no longer waiting.
+  unsend(messageId: number): number[] | null {
+    return this.takeBack(messageId, null);
+  }
+
+  // A message that waits in the Outbox goes back to where it waited before, as a draft again.
+  // Without a reason, only while no request to send it has left.
+  private takeBack(messageId: number, reason: string | null): number[] | null {
     return this.transaction(() => {
       const row = this.sql(
         `UPDATE drafts SET send_requested_at = NULL, send_attempted = 0, send_error = ?,
            attempts = 0, next_attempt_at = 0
          WHERE message_id = ? AND send_requested_at IS NOT NULL
+           AND (? IS NOT NULL OR send_attempted = 0)
          RETURNING send_folder_id, (SELECT account_id FROM messages WHERE id = message_id)
            AS account_id`,
-      ).get(reason, messageId);
-      if (!row) return [];
+      ).get(reason, messageId, reason);
+      if (!row) return null;
       const back =
         (row.send_folder_id !== null &&
           this.sql('SELECT id, sync_round FROM folders WHERE id = ?').get(

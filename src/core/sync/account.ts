@@ -26,6 +26,8 @@ export interface SyncEvents {
   foldersChanged(): void;
   messagesChanged(folderIds: number[]): void;
   statusChanged(): void;
+  // The provider refused to send these messages.
+  sendRefused(messageIds: number[]): void;
 }
 
 export interface AccountSyncOptions {
@@ -216,6 +218,7 @@ export class AccountSync {
         events.messagesChanged(saved.changedFolderIds);
         events.foldersChanged();
       }
+      if (saved.refusedIds?.length) events.sendRefused(saved.refusedIds);
       if (saved.error) throw saved.error;
       return 0;
     }

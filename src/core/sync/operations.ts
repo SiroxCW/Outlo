@@ -21,6 +21,8 @@ export interface SendResult {
   changedFolderIds: number[];
   // Why sending stopped, like a lost connection. The changes that were not sent stay due.
   error?: unknown;
+  // Messages the provider refused to send. They are drafts again, with the reason.
+  refusedIds?: number[];
 }
 
 // The request that makes a change at Graph. Undefined for a kind this version does not know.

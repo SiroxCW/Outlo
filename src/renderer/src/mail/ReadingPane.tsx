@@ -3,7 +3,7 @@ import { MailRegular } from '@fluentui/react-icons';
 import type { ResponseKind } from '@shared/api';
 import type { OpenMessage } from '../core/useMessage';
 import { t } from '../i18n';
-import { Compose } from './Compose';
+import { Compose, type SentMessage } from './Compose';
 import { MessageCard } from './MessageCard';
 import { useReadingStyles } from './readingStyles';
 
@@ -30,7 +30,7 @@ export interface ReadingActions {
   // Set when the user has more than one account, so a draft shows who writes it.
   showFrom: boolean;
   onRespond(kind: ResponseKind, messageId: number): void;
-  onClosed(sourceId: number | null): void;
+  onClosed(sourceId: number | null, sent?: SentMessage): void;
 }
 
 interface ReadingPaneProps extends ReadingActions {
