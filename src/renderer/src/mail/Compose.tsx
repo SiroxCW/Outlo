@@ -27,7 +27,15 @@ import {
 } from '@fluentui/react-icons';
 import { EditorContent, useEditor, useEditorState, type Editor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
-import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactElement } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type KeyboardEvent,
+  type ReactElement,
+} from 'react';
 import {
   MAX_ATTACHMENT_SIZE,
   MAX_PICTURE_SIZE,
@@ -49,6 +57,7 @@ import { LinkDialog, type LinkTarget } from './LinkDialog';
 import { darkTheme, lightTheme } from '../theme';
 import { MessageBody } from './MessageBody';
 import { RecipientField } from './RecipientField';
+import { commandOf, withKeys } from '../shell/shortcuts';
 import { prepareMail } from './sanitize';
 
 // A draft is saved this long after the user stopped typing, and at the latest this long after
@@ -758,6 +767,19 @@ function DraftEditor({ draft, size, dark, showFrom, onClosed }: DraftEditorProps
     setNotice(result ? refusal(result.reason) : t('compose.notSent'));
   };
 
+  // Ctrl+Enter sends and Ctrl+K makes a link, as in Outlook, wherever the focus is in the draft.
+  // They are taken before the editor sees them: there Ctrl+Enter would break the line.
+  const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const command = commandOf(event, true);
+    if (command !== 'send' && command !== 'link') return;
+    // A dialog of the draft, like the one for links, has keys of its own.
+    if (event.target instanceof Element && event.target.closest('[role="dialog"]')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (command === 'link') openLink();
+    else if (!sending) void send();
+  };
+
   const time = (at: number) =>
     new Date(at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
   const body = (
@@ -782,6 +804,8 @@ function DraftEditor({ draft, size, dark, showFrom, onClosed }: DraftEditorProps
   return (
     <div
       className={mergeClasses(styles.card, size === 'fill' ? styles.fill : styles.fit)}
+      data-writing=""
+      onKeyDownCapture={keyDown}
       onFocusCapture={() => setActiveCompose(actions)}
       onDragEnterCapture={dragEnter}
       onDragLeaveCapture={dragLeave}
@@ -810,14 +834,16 @@ function DraftEditor({ draft, size, dark, showFrom, onClosed }: DraftEditorProps
         }}
       />
       <div className={styles.actions}>
-        <Button
-          appearance="primary"
-          icon={<SendRegular />}
-          disabled={sending}
-          onClick={() => void send()}
-        >
-          {sending ? t('compose.sending') : t('compose.send')}
-        </Button>
+        <Tooltip content={withKeys(t('compose.send'), 'send')} relationship="description">
+          <Button
+            appearance="primary"
+            icon={<SendRegular />}
+            disabled={sending}
+            onClick={() => void send()}
+          >
+            {sending ? t('compose.sending') : t('compose.send')}
+          </Button>
+        </Tooltip>
         <Button appearance="subtle" icon={<DeleteRegular />} onClick={() => void discard()}>
           {t('compose.discard')}
         </Button>

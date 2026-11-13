@@ -5,6 +5,7 @@ import { handleAppProtocol, registerAppScheme } from './app-protocol';
 import { handleAttachmentRequests } from './attachments';
 import { startCore } from './core-process';
 import { startLogging, watchContents } from './logging';
+import { installMenu } from './menu';
 import { getMicrosoftToken } from './microsoft/sign-in';
 import { hardenSession, hardenWebContents } from './security';
 import {
@@ -50,6 +51,7 @@ app.on('web-contents-created', (_event, contents) => {
 app.on('window-all-closed', () => app.quit());
 
 void app.whenReady().then(() => {
+  installMenu();
   hardenSession(session.defaultSession);
   handleAppProtocol();
   // The demo is opened from inside the app, or with --demo for one start.

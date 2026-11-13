@@ -43,6 +43,7 @@ import {
 import { useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import type { Folder, Message, ResponseKind, TitleBarStyle } from '@shared/api';
 import { t } from '../i18n';
+import { withKeys, type Command } from './shortcuts';
 import type { ComposeActions } from '../mail/composeActions';
 import { THEME_CHOICES, THEME_LABELS, type ThemeChoice } from '../theme';
 
@@ -126,6 +127,9 @@ interface RibbonProps {
   onConversations(on: boolean): void;
   // Set while a draft is open. The Insert tab is there only then, as in Outlook.
   compose: ComposeActions | undefined;
+  // The Move menu, which its key opens too.
+  moveOpen: boolean;
+  onMoveOpenChange(open: boolean): void;
 }
 
 type RibbonTab = 'home' | 'view' | 'insert';
@@ -148,6 +152,27 @@ interface ActionProps {
   icon: ReactElement;
   // Features of later phases are shown, but cannot be used yet.
   onClick?: () => void;
+  // The keys that do the same.
+  keys?: Command[];
+}
+
+// A button of the ribbon, with its keys in the tooltip as in Outlook.
+function WithKeys({
+  label,
+  keys,
+  children,
+}: {
+  label: string;
+  keys?: Command[];
+  children: ReactElement;
+}) {
+  if (!keys) return children;
+  return (
+    // Labels broken over two lines in the ribbon are one line in the tooltip.
+    <Tooltip content={withKeys(label.replace(/\s+/g, ' '), ...keys)} relationship="description">
+      {children}
+    </Tooltip>
+  );
 }
 
 // The folders a message can be moved to, in the order of the folder pane, with their depth.
@@ -170,24 +195,33 @@ function MoveMenu({
   folders,
   currentId,
   onMove,
+  open,
+  onOpenChange,
 }: {
   folders: Folder[];
   currentId: number | undefined;
   onMove(folderId: number): void;
+  open: boolean;
+  onOpenChange(open: boolean): void;
 }) {
   const styles = useStyles();
   const targets = useMemo(() => moveTargets(folders, currentId), [folders, currentId]);
   return (
-    <Menu>
+    <Menu
+      open={open && targets.length > 0}
+      onOpenChange={(_event, data) => onOpenChange(data.open)}
+    >
       <MenuTrigger disableButtonEnhancement>
-        <Button
-          className={styles.large}
-          appearance="subtle"
-          icon={<FolderArrowRightRegular />}
-          disabled={targets.length === 0}
-        >
-          {t('ribbon.move')}
-        </Button>
+        <WithKeys label={t('ribbon.move')} keys={['move']}>
+          <Button
+            className={styles.large}
+            appearance="subtle"
+            icon={<FolderArrowRightRegular />}
+            disabled={targets.length === 0}
+          >
+            {t('ribbon.move')}
+          </Button>
+        </WithKeys>
       </MenuTrigger>
       <MenuPopover>
         <MenuList className={styles.folderMenu}>
@@ -206,40 +240,45 @@ function MoveMenu({
   );
 }
 
-function Large({ label, icon, onClick }: ActionProps) {
+function Large({ label, icon, onClick, keys }: ActionProps) {
   const styles = useStyles();
   return (
-    <Button
-      className={styles.large}
-      appearance="subtle"
-      icon={icon}
-      disabled={!onClick}
-      onClick={onClick}
-    >
-      {label}
-    </Button>
+    <WithKeys label={label} keys={keys}>
+      <Button
+        className={styles.large}
+        appearance="subtle"
+        icon={icon}
+        disabled={!onClick}
+        onClick={onClick}
+      >
+        {label}
+      </Button>
+    </WithKeys>
   );
 }
 
-function Small({ label, icon, onClick }: ActionProps) {
+function Small({ label, icon, onClick, keys }: ActionProps) {
   const styles = useStyles();
   return (
-    <Button
-      className={styles.small}
-      appearance="subtle"
-      icon={icon}
-      disabled={!onClick}
-      onClick={onClick}
-    >
-      {label}
-    </Button>
+    <WithKeys label={label} keys={keys}>
+      <Button
+        className={styles.small}
+        appearance="subtle"
+        icon={icon}
+        disabled={!onClick}
+        onClick={onClick}
+      >
+        {label}
+      </Button>
+    </WithKeys>
   );
 }
 
 export function Ribbon(props: RibbonProps) {
   const styles = useStyles();
   const [chosen, setTab] = useState<RibbonTab>('home');
-  const tab = chosen === 'insert' && !props.compose ? 'home' : chosen;
+  // The Move menu opened by its key shows on the Home tab.
+  const tab = props.moveOpen || (chosen === 'insert' && !props.compose) ? 'home' : chosen;
   const { message, compose } = props;
   const withMessage = (action: () => void) => (message ? action : undefined);
   const respond = props.onRespond;
@@ -272,14 +311,21 @@ export function Ribbon(props: RibbonProps) {
               label={t('ribbon.newMail')}
               icon={<ComposeRegular />}
               onClick={props.onNewMail}
+              keys={['newMail']}
             />
           </Group>
           <Group label={t('ribbon.delete')}>
-            <Large label={t('ribbon.delete')} icon={<DeleteRegular />} onClick={props.onDelete} />
+            <Large
+              label={t('ribbon.delete')}
+              icon={<DeleteRegular />}
+              onClick={props.onDelete}
+              keys={['delete']}
+            />
             <Large
               label={t('ribbon.archive')}
               icon={<ArchiveRegular />}
               onClick={props.onArchive}
+              keys={['archive']}
             />
             {props.junk && props.junk.notJunk ? (
               <Large
@@ -301,27 +347,37 @@ export function Ribbon(props: RibbonProps) {
                 label={t('ribbon.reply')}
                 icon={<ArrowReplyRegular />}
                 onClick={respond && (() => respond('reply'))}
+                keys={['reply']}
               />
               <Small
                 label={t('ribbon.replyAll')}
                 icon={<ArrowReplyAllRegular />}
                 onClick={respond && (() => respond('replyAll'))}
+                keys={['replyAll']}
               />
               <Small
                 label={t('ribbon.forward')}
                 icon={<ArrowForwardRegular />}
                 onClick={respond && (() => respond('forward'))}
+                keys={['forward']}
               />
             </div>
           </Group>
           <Group label={t('ribbon.move')}>
-            <MoveMenu folders={props.folders} currentId={message?.folderId} onMove={props.onMove} />
+            <MoveMenu
+              folders={props.folders}
+              currentId={message?.folderId}
+              onMove={props.onMove}
+              open={props.moveOpen}
+              onOpenChange={props.onMoveOpenChange}
+            />
           </Group>
           <Group label={t('ribbon.tags')}>
             <Large
               label={t('ribbon.readUnread').replace(' / ', ' /\n')}
               icon={message?.isRead ? <MailUnreadRegular /> : <MailReadRegular />}
               onClick={withMessage(() => props.onSetRead(!message!.isRead))}
+              keys={['read', 'unread']}
             />
             <div className={styles.column}>
               <Small label={t('ribbon.categorize')} icon={<TagRegular />} />
@@ -329,6 +385,7 @@ export function Ribbon(props: RibbonProps) {
                 label={t('ribbon.flag')}
                 icon={message?.isFlagged ? <FlagFilled /> : <FlagRegular />}
                 onClick={withMessage(() => props.onSetFlagged(!message!.isFlagged))}
+                keys={['flag']}
               />
               <Small label={t('ribbon.pin')} icon={<PinRegular />} />
             </div>
@@ -353,7 +410,12 @@ export function Ribbon(props: RibbonProps) {
             />
           </Group>
           <Group label={t('ribbon.links')}>
-            <Large label={t('ribbon.link')} icon={<LinkRegular />} onClick={compose.insertLink} />
+            <Large
+              label={t('ribbon.link')}
+              icon={<LinkRegular />}
+              onClick={compose.insertLink}
+              keys={['link']}
+            />
           </Group>
           <Group label={t('ribbon.illustrations')}>
             <Large

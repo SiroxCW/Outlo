@@ -28,7 +28,6 @@ export function createMainWindow(): BrowserWindow {
     minWidth: 900,
     minHeight: 560,
     show: false,
-    autoHideMenuBar: true,
     icon,
     // Matches the page background, so the window does not flash white before the UI is drawn.
     backgroundColor: dark ? '#141414' : '#f5f5f5',
@@ -50,6 +49,8 @@ export function createMainWindow(): BrowserWindow {
     },
   });
 
+  // The menu is there for its keys only. Not even Alt shows it.
+  window.setMenuBarVisibility(false);
   if (custom) customFrames.add(window);
   window.once('ready-to-show', () => window.show());
   void window.loadURL(rendererUrl);

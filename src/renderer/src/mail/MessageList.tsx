@@ -1,7 +1,16 @@
 import { makeStyles, mergeClasses, Tab, TabList, tokens } from '@fluentui/react-components';
 import { ChevronDownRegular, ChevronRightRegular } from '@fluentui/react-icons';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type Ref,
+} from 'react';
 import type { Folder, ListEntry, MessageFilter, MessageSummary } from '@shared/api';
 import { useCoreEvents } from '../core/events';
 import type { ListView, MessageListSource, MessageListState } from '../core/messageList';
@@ -70,7 +79,13 @@ const useStyles = makeStyles({
   },
 });
 
+// What the app can do with the list from elsewhere: open the next or previous row.
+export interface ListCommands {
+  step(by: 1 | -1): void;
+}
+
 interface MessageListProps {
+  commands?: Ref<ListCommands>;
   folder: Folder | undefined;
   // All folders, to name the one a message of a conversation lies in.
   folders: Folder[];
@@ -171,34 +186,37 @@ export function MessageList(props: MessageListProps) {
     props.onSelect(message, child);
   };
 
+  // Opens the next or previous row and scrolls it into view.
+  const step = (by: 1 | -1) => {
+    if (!source || !state || state.total === 0) return;
+    // A filtered list drops the message that was open before, so the open one may have moved.
+    // One opened from elsewhere, like the next after a delete, has no offset here yet.
+    let current = selectedOffset.current;
+    if (
+      selectedId !== undefined &&
+      (current === undefined || source.get(current)?.id !== selectedId)
+    ) {
+      current = source.offsetOf(selectedId) ?? current;
+    }
+    const offset = Math.min(state.total - 1, Math.max(0, current === undefined ? 0 : current + by));
+    const message = source.get(offset);
+    if (!message) return;
+    select(message, offset);
+    const row = layout.rowOfOffset(offset);
+    if (row !== null) virtualizer.scrollToIndex(row);
+  };
+  useImperativeHandle(props.commands, () => ({ step }));
+
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key === 'Delete' && props.onDelete) {
       event.preventDefault();
       props.onDelete();
       return;
     }
-    const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
-    if (step === 0 || !source || !state || state.total === 0) return;
+    const by = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
+    if (by === 0) return;
     event.preventDefault();
-
-    // A filtered list drops the message that was open before, so the open one may have moved.
-    let current = selectedOffset.current;
-    if (
-      current !== undefined &&
-      selectedId !== undefined &&
-      source.get(current)?.id !== selectedId
-    ) {
-      current = source.offsetOf(selectedId) ?? current;
-    }
-    const offset = Math.min(
-      state.total - 1,
-      Math.max(0, current === undefined ? 0 : current + step),
-    );
-    const message = source.get(offset);
-    if (!message) return;
-    select(message, offset);
-    const row = layout.rowOfOffset(offset);
-    if (row !== null) virtualizer.scrollToIndex(row);
+    step(by);
   };
 
   const isInbox = folder?.role === 'inbox';

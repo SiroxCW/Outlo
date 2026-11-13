@@ -15,6 +15,7 @@ import {
   type CoreRequests,
   type FolderRole,
   type ListFilter,
+  type Message,
   type MessageFilter,
   type MoveRole,
   type ResponseKind,
@@ -37,7 +38,7 @@ import { FolderPane } from './mail/FolderPane';
 import { useActiveCompose } from './mail/composeActions';
 import type { SentMessage } from './mail/Compose';
 import { ConversationPane } from './mail/ConversationPane';
-import { MessageList } from './mail/MessageList';
+import { MessageList, type ListCommands } from './mail/MessageList';
 import { formatSort, parseSort } from './mail/sorting';
 import { ReadingPane } from './mail/ReadingPane';
 import { SearchResults } from './mail/SearchResults';
@@ -45,6 +46,7 @@ import { useSendNotices } from './mail/SendNotices';
 import { AppBar } from './shell/AppBar';
 import { Ribbon } from './shell/Ribbon';
 import { SettingsMenu } from './shell/SettingsMenu';
+import { useShortcuts } from './shell/shortcuts';
 import { Splitter } from './shell/Splitter';
 import { TitleBar } from './shell/TitleBar';
 import { barBackground, darkTheme, lightTheme, THEME_CHOICES, type ThemeChoice } from './theme';
@@ -222,6 +224,10 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
     if (id !== null) setSelection({ id, child: false });
   };
   const respond = (kind: ResponseKind, messageId: number) => void startDraft({ kind, messageId });
+  const setRead = (open: Message, isRead: boolean) =>
+    window.outlo.request('messages.setRead', { ids: [open.id], isRead });
+  const setFlagged = (open: Message, isFlagged: boolean) =>
+    window.outlo.request('messages.setFlagged', { ids: [open.id], isFlagged });
   // A message taken back, or refused by the provider, opens as a draft again.
   const notices = useSendNotices((id) => setSelection({ id, child: false }), selectedId);
   const undoSend = Number(settings.get(UNDO_SEND_SETTING, String(DEFAULT_UNDO_SEND)));
@@ -248,6 +254,35 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
       : (webAccounts.find((entry) => entry.id === chosenWebAccountId) ??
         (folders.length === 0 ? webAccounts[0] : undefined));
   const noAccounts = !session.demo && mailboxes?.accounts.length === 0;
+
+  // The keys of Outlook. The title bar handles search and refresh, the editor Send and Link.
+  const list = useRef<ListCommands>(null);
+  const [moveOpen, setMoveOpen] = useState(false);
+  const newMail =
+    canWrite && writingAccountId !== undefined
+      ? () => void startDraft({ kind: 'new', accountId: writingAccountId })
+      : undefined;
+  // What acts on the open message, in the mail of this app and not of a web account.
+  const onMessage = (action: (open: Message) => void) => () => {
+    if (message && !webAccount) action(message);
+  };
+  const answer = (kind: ResponseKind) =>
+    onMessage((open) => !open.isDraft && respond(kind, open.id));
+  useShortcuts({
+    newMail: () => newMail?.(),
+    reply: answer('reply'),
+    replyAll: answer('replyAll'),
+    forward: answer('forward'),
+    delete: onMessage(() => canMoveTo('deleted') && void moveAway({ role: 'deleted' })),
+    archive: onMessage(() => canMoveTo('archive') && void moveAway({ role: 'archive' })),
+    read: onMessage((open) => void setRead(open, true)),
+    unread: onMessage((open) => void setRead(open, false)),
+    flag: onMessage((open) => void setFlagged(open, !open.isFlagged)),
+    move: onMessage(() => setMoveOpen(true)),
+    next: () => !webAccount && !searching && list.current?.step(1),
+    previous: () => !webAccount && !searching && list.current?.step(-1),
+  });
+
   return (
     // No class of our own on the provider: Fluent copies the provider's classes to the layer
     // that holds menus and dialogs, and a layout class there would cover the whole window.
@@ -296,22 +331,12 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
                 theme={themeChoice}
                 titleBar={titleBar}
                 onToggleFolders={() => setFoldersVisible((visible) => !visible)}
-                onNewMail={
-                  canWrite && writingAccountId !== undefined
-                    ? () => void startDraft({ kind: 'new', accountId: writingAccountId })
-                    : undefined
-                }
+                onNewMail={newMail}
                 onRespond={
                   message && !message.isDraft ? (kind) => respond(kind, message.id) : undefined
                 }
-                onSetRead={(isRead) =>
-                  message &&
-                  void window.outlo.request('messages.setRead', { ids: [message.id], isRead })
-                }
-                onSetFlagged={(isFlagged) =>
-                  message &&
-                  void window.outlo.request('messages.setFlagged', { ids: [message.id], isFlagged })
-                }
+                onSetRead={(isRead) => message && void setRead(message, isRead)}
+                onSetFlagged={(isFlagged) => message && void setFlagged(message, isFlagged)}
                 // Deleting in Deleted Items would delete for good, which is not offered yet.
                 onDelete={
                   canMoveTo('deleted') ? () => void moveAway({ role: 'deleted' }) : undefined
@@ -339,6 +364,8 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
                 conversations={conversations}
                 onConversations={setConversations}
                 compose={compose}
+                moveOpen={moveOpen}
+                onMoveOpenChange={setMoveOpen}
               />
             )}
             {session.demo && (
@@ -419,6 +446,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
                         />
                       ) : (
                         <MessageList
+                          commands={list}
                           folder={folder}
                           folders={folders}
                           filter={filter}

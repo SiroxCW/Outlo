@@ -12,6 +12,7 @@ import { TITLE_BAR_HEIGHT } from '@shared/api';
 import iconUrl from '../../../../resources/icon.svg';
 import { t } from '../i18n';
 import { barBackground } from '../theme';
+import { useShortcuts, withKeys } from './shortcuts';
 
 // Keeps repeated clicks from triggering back-to-back refreshes while still spinning the button.
 const REFRESH_COOLDOWN = 5_000;
@@ -79,6 +80,15 @@ export function TitleBar(props: TitleBarProps) {
     props.onRefresh?.();
   };
 
+  const searchBox = useRef<HTMLInputElement>(null);
+  useShortcuts({
+    search: () => {
+      searchBox.current?.focus();
+      searchBox.current?.select();
+    },
+    refresh: handleRefresh,
+  });
+
   return (
     <header
       className={mergeClasses(
@@ -92,9 +102,14 @@ export function TitleBar(props: TitleBarProps) {
         <img className={styles.icon} src={iconUrl} alt="" />
         {t('app.name')}
         {/* Beside the button, inside the title bar: below it the page of a web account may lie. */}
-        <Tooltip content={t('titleBar.refresh')} relationship="label" positioning="after">
+        <Tooltip
+          content={withKeys(t('titleBar.refresh'), 'refresh')}
+          relationship="description"
+          positioning="after"
+        >
           <Button
             className="window-no-drag"
+            aria-label={t('titleBar.refresh')}
             appearance="subtle"
             icon={
               <span
@@ -110,6 +125,7 @@ export function TitleBar(props: TitleBarProps) {
       </div>
       {props.showSearch && (
         <Input
+          ref={searchBox}
           className={mergeClasses(styles.search, 'window-no-drag')}
           contentBefore={<SearchRegular />}
           placeholder={t('search.placeholder')}
