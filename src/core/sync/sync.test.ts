@@ -1746,8 +1746,8 @@ describe('attachments', () => {
       { name: 'notes.txt', size: 1000 },
       { name: 'video.bin', size: 9 * MB },
     ]);
-    expect(Buffer.from(graph.attachmentsOf(remoteId)[1]!.content)).toEqual(
-      Buffer.from(bytes(9 * MB, 7)),
+    expect(Buffer.from(graph.attachmentsOf(remoteId)[1]!.content).equals(bytes(9 * MB, 7))).toBe(
+      true,
     );
     expect(count('/createUploadSession')).toBe(1);
     expect(count('PUT https://upload.fake.example')).toBe(3);
@@ -1861,8 +1861,8 @@ describe('attachments', () => {
     }
     const remoteId = remoteIdOf(id)!;
     expect(there(remoteId)).toEqual([{ name: 'big.bin', size: 10 * MB }]);
-    expect(Buffer.from(graph.attachmentsOf(remoteId)[0]!.content)).toEqual(
-      Buffer.from(bytes(10 * MB, 3)),
+    expect(Buffer.from(graph.attachmentsOf(remoteId)[0]!.content).equals(bytes(10 * MB, 3))).toBe(
+      true,
     );
     expect(count('/createUploadSession')).toBe(2);
     expect(states(id)).toEqual([{ name: 'big.bin', state: 'ready' }]);
