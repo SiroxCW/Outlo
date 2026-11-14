@@ -162,6 +162,9 @@ export const MAX_UNDO_SEND = 10;
 // Which part of an inbox is shown: its Focused or its Other tab. Other folders use 'all'.
 export type MessageFilter = 'all' | 'focused' | 'other';
 
+// One folder by its ID, or every folder with this role across accounts.
+export type ListTarget = { folderId: number } | { role: 'inbox' };
+
 // The Filter menu above the message list. "To me" means on the To line, as in Outlook.
 export type ListFilter = 'all' | 'unread' | 'flagged' | 'toMe' | 'hasFiles';
 export type SortField = 'date' | 'from' | 'subject' | 'importance' | 'flag';
@@ -231,8 +234,7 @@ export type CoreRequests = {
   'accounts.list': { params: undefined; result: Account[] };
   'folders.list': { params: undefined; result: Folder[] };
   'messages.list': {
-    params: {
-      folderId: number;
+    params: ListTarget & {
       filter: MessageFilter;
       offset: number;
       limit: number;
@@ -243,14 +245,14 @@ export type CoreRequests = {
   // newest first. The result has one more entry than there are boundaries: newer than the first,
   // between each pair, older than the last.
   'messages.countByTime': {
-    params: { folderId: number; filter: MessageFilter; boundaries: number[] } & ListOptions;
+    params: ListTarget & { filter: MessageFilter; boundaries: number[] } & ListOptions;
     result: number[];
   };
   // The groups of a list sorted by anything but date, in the order of the list. The value is the
   // sender or subject as written, or for importance and flag one of high, normal, low, flagged,
   // unflagged.
   'messages.countByGroup': {
-    params: { folderId: number; filter: MessageFilter } & ListOptions;
+    params: ListTarget & { filter: MessageFilter } & ListOptions;
     result: { value: string; count: number }[];
   };
   // The messages of the conversation a message belongs to, newest first, as seen from the list

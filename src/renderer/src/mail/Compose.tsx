@@ -53,6 +53,7 @@ import { isValidAddress } from './addresses';
 import { clearActiveCompose, setActiveCompose, type ComposeActions } from './composeActions';
 import { DraftAttachments } from './DraftAttachments';
 import { Picture, takeOwnSource, textSerializer } from './editorPicture';
+import { formatAddress } from './format';
 import { LinkDialog, type LinkTarget } from './LinkDialog';
 import { darkTheme, lightTheme } from '../theme';
 import { MessageBody } from './MessageBody';
@@ -217,6 +218,8 @@ interface ComposeProps {
   dark: boolean;
   // Set when the user has more than one account, so it is clear which one writes.
   showFrom: boolean;
+  // In All inboxes, own addresses are shown next to their name.
+  ownAddresses?: ReadonlySet<string>;
   // The draft was sent or thrown away. Its source is the message it answered, if that is stored.
   onClosed(sourceId: number | null, sent?: SentMessage): void;
 }
@@ -285,7 +288,7 @@ function pastedFile(src: string): NewFile | null {
 }
 
 // A draft in the editor, as in the reading pane of Outlook.
-export function Compose({ id, size, dark, showFrom, onClosed }: ComposeProps) {
+export function Compose({ id, size, dark, showFrom, ownAddresses, onClosed }: ComposeProps) {
   const styles = useStyles();
   // Failed: a draft written elsewhere whose text could not be fetched.
   const [loaded, setLoaded] = useState<{ id: number; draft: Draft | null | 'failed' }>();
@@ -319,6 +322,7 @@ export function Compose({ id, size, dark, showFrom, onClosed }: ComposeProps) {
       size={size}
       dark={dark}
       showFrom={showFrom}
+      ownAddresses={ownAddresses}
       onClosed={onClosed}
     />
   );
@@ -330,7 +334,7 @@ interface DraftEditorProps extends Omit<ComposeProps, 'id'> {
   draft: Draft;
 }
 
-function DraftEditor({ draft, size, dark, showFrom, onClosed }: DraftEditorProps) {
+function DraftEditor({ draft, size, dark, showFrom, ownAddresses, onClosed }: DraftEditorProps) {
   const styles = useStyles();
   const [values, setValues] = useState<Fields>(() => ({
     to: draft.to,
@@ -864,7 +868,7 @@ function DraftEditor({ draft, size, dark, showFrom, onClosed }: DraftEditorProps
         {showFrom && (
           <div className={styles.from}>
             <span className={styles.fromLabel}>{t('compose.from')}</span>
-            {draft.from.address}
+            {ownAddresses ? formatAddress(draft.from, ownAddresses) : draft.from.address}
           </div>
         )}
         <RecipientField
@@ -872,6 +876,7 @@ function DraftEditor({ draft, size, dark, showFrom, onClosed }: DraftEditorProps
           value={values.to}
           onChange={(value) => setField('to', value)}
           autoFocus={draft.kind === 'new' || draft.kind === 'forward'}
+          ownAddresses={ownAddresses}
           suggest={suggestPeople}
         >
           {!showCc && (
@@ -900,6 +905,7 @@ function DraftEditor({ draft, size, dark, showFrom, onClosed }: DraftEditorProps
             label={t('compose.cc')}
             value={values.cc}
             onChange={(value) => setField('cc', value)}
+            ownAddresses={ownAddresses}
             suggest={suggestPeople}
           />
         )}
@@ -908,6 +914,7 @@ function DraftEditor({ draft, size, dark, showFrom, onClosed }: DraftEditorProps
             label={t('compose.bcc')}
             value={values.bcc}
             onChange={(value) => setField('bcc', value)}
+            ownAddresses={ownAddresses}
             suggest={suggestPeople}
           />
         )}

@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { endsAddress, isValidAddress, parseAddresses, takesSuggestion } from './addresses';
 import { createDateGroups } from './dateGroups';
-import { conversationTopic, formatListTime, formatSize } from './format';
+import {
+  conversationTopic,
+  formatAddress,
+  formatAddresses,
+  formatListTime,
+  formatSize,
+} from './format';
 import { createListLayout, expandRow, type ListGroup } from './listLayout';
 import { DEFAULT_SORT, formatSort, groupLabel, parseSort, sortBy } from './sorting';
 
@@ -155,6 +161,36 @@ describe('formatSize', () => {
     expect(formatSize(512)).toBe('512 B');
     expect(formatSize(20_480)).toBe('20 KB');
     expect(formatSize(3_145_728)).toBe('3.0 MB');
+  });
+});
+
+describe('formatAddress and formatAddresses', () => {
+  const own = new Set(['alex@mailbox.example', 'alex@work.example']);
+
+  it('shows only the name outside all inboxes mode', () => {
+    expect(
+      formatAddresses([
+        { name: 'Alex Morgan', address: 'alex@mailbox.example' },
+        { name: '', address: 'anna@bluepeak.example' },
+      ]),
+    ).toBe('Alex Morgan; anna@bluepeak.example');
+  });
+
+  it('adds the email next to own names without duplicating missing or identical names', () => {
+    expect(
+      formatAddresses(
+        [
+          { name: 'Anna Berg', address: 'anna@bluepeak.example' },
+          { name: 'Alex Morgan', address: 'ALEX@Work.Example' },
+          { name: '', address: 'alex@mailbox.example' },
+          { name: 'alex@mailbox.example', address: 'alex@mailbox.example' },
+        ],
+        own,
+      ),
+    ).toBe(
+      'Anna Berg; Alex Morgan (ALEX@Work.Example); alex@mailbox.example; alex@mailbox.example',
+    );
+    expect(formatAddress({ name: 'Alex Morgan', address: '' }, own)).toBe('Alex Morgan');
   });
 });
 

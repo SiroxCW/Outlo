@@ -87,6 +87,7 @@ export interface ListCommands {
 interface MessageListProps {
   commands?: Ref<ListCommands>;
   folder: Folder | undefined;
+  allInboxes: boolean;
   // All folders, to name the one a message of a conversation lies in.
   folders: Folder[];
   filter: MessageFilter;
@@ -115,8 +116,8 @@ export function MessageList(props: MessageListProps) {
   const selectedOffset = useRef<number>(undefined);
   // The conversation whose messages are shown below its row. One at a time.
   const [open, setOpen] = useState<OpenConversation>();
-  const folderNames = useMemo(
-    () => new Map(props.folders.map((entry) => [entry.id, entry.name])),
+  const foldersById = useMemo(
+    () => new Map(props.folders.map((entry) => [entry.id, entry])),
     [props.folders],
   );
 
@@ -219,7 +220,7 @@ export function MessageList(props: MessageListProps) {
     step(by);
   };
 
-  const isInbox = folder?.role === 'inbox';
+  const isInbox = props.allInboxes || folder?.role === 'inbox';
   return (
     <section className={styles.root}>
       <div className={styles.header}>
@@ -245,7 +246,13 @@ export function MessageList(props: MessageListProps) {
 
       {state?.loaded && state.total === 0 ? (
         <div className={styles.empty}>
-          {t(view.show === 'all' ? 'list.empty' : 'list.emptyFiltered')}
+          {t(
+            view.show !== 'all'
+              ? 'list.emptyFiltered'
+              : props.allInboxes
+                ? 'list.emptyInboxes'
+                : 'list.empty',
+          )}
         </div>
       ) : (
         <div
@@ -282,13 +289,15 @@ export function MessageList(props: MessageListProps) {
               if (row.kind === 'child') {
                 const child = open!.messages[row.index]!;
                 const isHead = source?.get(row.offset)?.id === child.id;
+                const childFolder = foldersById.get(child.folderId);
+                const inList = props.allInboxes
+                  ? childFolder?.role === 'inbox'
+                  : child.folderId === folder?.id;
                 return (
                   <div key={`child-${child.id}`} className={styles.row} style={style}>
                     <ChildRow
                       message={child}
-                      folderName={
-                        child.folderId === folder?.id ? undefined : folderNames.get(child.folderId)
-                      }
+                      folderName={inList ? undefined : childFolder?.name}
                       selected={child.id === selectedId && (pickedChild || !isHead)}
                       now={state?.now ?? FALLBACK_NOW}
                       onSelect={(selected) => select(selected, row.offset, true)}

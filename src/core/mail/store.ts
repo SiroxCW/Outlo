@@ -314,10 +314,6 @@ const SHOW: Record<ListFilter, ((table: string) => string) | null> = {
     WHERE lower(json_extract(r.value, '$.address')) = lower(a.email))`,
 };
 
-// The messages of a conversation as seen from a folder (parameter): Deleted Items and Junk only
-// count in their own list. Needs the messages table as m and its folders as f.
-const CONVERSATION_SCOPE =
-  "(f.role IS NULL OR f.role NOT IN ('deleted', 'junk') OR m.folder_id = ?)";
 const MAX_SENDERS = 5;
 
 // What a list sorted by a field is grouped by. The list is ordered by the same expression, so
@@ -352,16 +348,20 @@ function passes(
   return { condition: parts.join(' AND '), params };
 }
 
-// Which messages of a folder a list shows. Only fixed parts of SQL are put together here; every
-// value is a parameter.
+// Which messages of a folder (or of every folder with a role) a list shows. Only fixed parts of
+// SQL are put together here; every value is a parameter.
 function listWhere(
-  folderId: number,
+  folder: number | FolderRole,
   filter: MessageFilter,
   options: ListOptions,
 ): { where: string; params: SQLInputValue[] } {
   const own = passes('m', filter, options);
-  const parts = ['m.folder_id = ?', own.condition];
-  const params: SQLInputValue[] = [folderId, ...own.params];
+  const inFolder =
+    typeof folder === 'number'
+      ? 'm.folder_id = ?'
+      : 'm.folder_id IN (SELECT id FROM folders WHERE role = ?)';
+  const parts = [inFolder, own.condition];
+  const params: SQLInputValue[] = [folder, ...own.params];
   if (groupsConversations(options)) {
     // A conversation shows as its newest message in the folder that passes the filter.
     const newer = passes('n', filter, options);
@@ -427,18 +427,18 @@ export class MailStore {
   }
 
   listMessages(
-    folderId: number,
+    folder: number | FolderRole,
     filter: MessageFilter,
     offset: number,
     limit: number,
     options: ListOptions = {},
   ): MessagePage {
-    const { where, params } = listWhere(folderId, filter, options);
+    const { where, params } = listWhere(folder, filter, options);
     const grouped = groupsConversations(options);
     // Every conversation with a message that passes has one entry, so counting conversations
     // gives the same number. It is three times faster than asking each message.
     const counted = grouped
-      ? listWhere(folderId, filter, { ...options, conversations: false })
+      ? listWhere(folder, filter, { ...options, conversations: false })
       : { where, params };
     const what = grouped ? 'count(DISTINCT coalesce(m.thread_id, -m.id))' : 'count(*)';
     const count = this.sql(`SELECT ${what} AS total FROM messages m WHERE ${counted.where}`).get(
@@ -452,25 +452,28 @@ export class MailStore {
     return {
       total: count.total,
       offset,
-      messages: grouped ? this.withConversations(folderId, messages) : messages,
+      messages: grouped ? this.withConversations(folder, messages) : messages,
     };
   }
 
   // Adds to each message what the list shows of its conversation.
-  private withConversations(folderId: number, messages: MessageSummary[]): ListEntry[] {
+  private withConversations(folder: number | FolderRole, messages: MessageSummary[]): ListEntry[] {
     const threadIds = JSON.stringify([
       ...new Set(messages.flatMap((message) => message.threadId ?? [])),
     ]);
-    const inThreads = `m.thread_id IN (SELECT value FROM json_each(?)) AND ${CONVERSATION_SCOPE}`;
+    // Deleted Items and Junk only count in their own list.
+    const inList = typeof folder === 'number' ? 'm.folder_id = ?' : 'f.role IS ?';
+    const scope = `(f.role IS NULL OR f.role NOT IN ('deleted', 'junk') OR ${inList})`;
+    const inThreads = `m.thread_id IN (SELECT value FROM json_each(?)) AND ${scope}`;
     const totals = new Map(
       this.sql(
-        `SELECT m.thread_id, count(*) AS size, sum(m.folder_id = ? AND m.is_read = 0) AS unread,
+        `SELECT m.thread_id, count(*) AS size, sum(${inList} AND m.is_read = 0) AS unread,
            max(m.is_flagged) AS flagged, max(m.has_attachments) AS files,
            max(${IS_DRAFT}) AS drafts
          FROM messages m JOIN folders f ON f.id = m.folder_id WHERE ${inThreads}
          GROUP BY m.thread_id`,
       )
-        .all(folderId, threadIds, folderId)
+        .all(folder, threadIds, folder)
         .map((row) => [row.thread_id as number, row]),
     );
     const senders = new Map<number, Address[]>();
@@ -480,7 +483,7 @@ export class MailStore {
        FROM messages m JOIN folders f ON f.id = m.folder_id WHERE ${inThreads}
          AND m.is_draft = 0
        ORDER BY m.thread_id, m.received_at DESC, m.id DESC`,
-    ).all(threadIds, folderId);
+    ).all(threadIds, folder);
     for (const row of rows) {
       const list = senders.get(row.thread_id as number) ?? [];
       const address = row.from_address as string;
@@ -527,12 +530,12 @@ export class MailStore {
   }
 
   countByTime(
-    folderId: number,
+    folder: number | FolderRole,
     filter: MessageFilter,
     boundaries: number[],
     options: ListOptions = {},
   ): number[] {
-    const { where, params } = listWhere(folderId, filter, options);
+    const { where, params } = listWhere(folder, filter, options);
     // One pass over the folder index. Each column counts the messages newer than one boundary.
     const columns = boundaries.map(
       (_, index) => `count(*) FILTER (WHERE m.received_at >= ?) AS c${index}`,
@@ -551,13 +554,13 @@ export class MailStore {
   // The groups of a list that is sorted by anything but date. A list sorted by date is grouped
   // by day in the UI, with countByTime.
   countByGroup(
-    folderId: number,
+    folder: number | FolderRole,
     filter: MessageFilter,
     options: ListOptions = {},
   ): { value: string; count: number }[] {
     const field = options.sort?.field ?? 'date';
     if (field === 'date') return [];
-    const { where, params } = listWhere(folderId, filter, options);
+    const { where, params } = listWhere(folder, filter, options);
     const direction = options.sort?.descending ? 'DESC' : 'ASC';
     return this.sql(
       `SELECT ${GROUP_KEYS[field]} AS value, count(*) AS count FROM messages m WHERE ${where}

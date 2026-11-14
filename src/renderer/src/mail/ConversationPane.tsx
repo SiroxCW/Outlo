@@ -5,7 +5,7 @@ import { useConversation } from '../core/useConversation';
 import { useMessage, type OpenMessage } from '../core/useMessage';
 import { t } from '../i18n';
 import { Compose } from './Compose';
-import { conversationTopic, formatAddresses, formatListTime } from './format';
+import { conversationTopic, formatAddress, formatAddresses, formatListTime } from './format';
 import { MessageCard, type MessageCardProps } from './MessageCard';
 import { ReadingPlaceholder, type ReadingActions } from './ReadingPane';
 import { useReadingStyles } from './readingStyles';
@@ -154,6 +154,7 @@ export function ConversationPane({
                     size={several ? 'fit' : 'fill'}
                     dark={dark}
                     showFrom={actions.showFrom}
+                    ownAddresses={actions.ownAddresses}
                     onClosed={actions.onClosed}
                   />
                 </div>
@@ -165,6 +166,7 @@ export function ConversationPane({
                   key={entry.id}
                   message={entry}
                   folderName={folderOf(entry)}
+                  ownAddresses={actions.ownAddresses}
                   onOpen={() => toggle(entry.id)}
                 />
               );
@@ -178,6 +180,7 @@ export function ConversationPane({
                     dark={dark}
                     size="fit"
                     folderName={folderOf(entry)}
+                    ownAddresses={actions.ownAddresses}
                     onHeaderClick={onHeaderClick}
                     onRespond={(kind) => actions.onRespond(kind, entry.id)}
                   />
@@ -190,6 +193,7 @@ export function ConversationPane({
                 id={entry.id}
                 dark={dark}
                 folderName={folderOf(entry)}
+                ownAddresses={actions.ownAddresses}
                 onHeaderClick={onHeaderClick}
                 onRespond={(kind) => actions.onRespond(kind, entry.id)}
               />
@@ -204,10 +208,11 @@ export function ConversationPane({
 interface FoldedMessageProps {
   message: MessageSummary;
   folderName: string | undefined;
+  ownAddresses?: ReadonlySet<string>;
   onOpen(): void;
 }
 
-function FoldedMessage({ message, folderName, onOpen }: FoldedMessageProps) {
+function FoldedMessage({ message, folderName, ownAddresses, onOpen }: FoldedMessageProps) {
   const styles = useStyles();
   const sender = message.from.name || message.from.address;
   return (
@@ -217,10 +222,11 @@ function FoldedMessage({ message, folderName, onOpen }: FoldedMessageProps) {
         <span className={mergeClasses(styles.line, !message.isRead && styles.unread)}>
           {message.isDraft ? (
             <>
-              <span className={styles.draft}>{t('list.draft')}</span> {formatAddresses(message.to)}
+              <span className={styles.draft}>{t('list.draft')}</span>{' '}
+              {formatAddresses(message.to, ownAddresses)}
             </>
           ) : (
-            sender
+            formatAddress(message.from, ownAddresses)
           )}
         </span>
         <span className={mergeClasses(styles.line, styles.muted)}>
@@ -237,12 +243,20 @@ interface LoadedCardProps {
   id: number;
   dark: boolean;
   folderName: string | undefined;
+  ownAddresses?: ReadonlySet<string>;
   onHeaderClick: (() => void) | undefined;
   onRespond: NonNullable<MessageCardProps['onRespond']>;
 }
 
 // An open message of the conversation other than the picked one, which the app loads already.
-function LoadedCard({ id, dark, folderName, onHeaderClick, onRespond }: LoadedCardProps) {
+function LoadedCard({
+  id,
+  dark,
+  folderName,
+  ownAddresses,
+  onHeaderClick,
+  onRespond,
+}: LoadedCardProps) {
   const styles = useStyles();
   const open = useMessage(id);
   const { message } = open;
@@ -265,6 +279,7 @@ function LoadedCard({ id, dark, folderName, onHeaderClick, onRespond }: LoadedCa
       dark={dark}
       size="fit"
       folderName={folderName}
+      ownAddresses={ownAddresses}
       onHeaderClick={onHeaderClick}
       onRespond={onRespond}
     />

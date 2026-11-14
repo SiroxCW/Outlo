@@ -648,6 +648,154 @@ describe('conversations', () => {
   });
 });
 
+describe('all inboxes', () => {
+  let secondAccount: number;
+  let secondInbox: number;
+  let secondSent: number;
+  let secondDeleted: number;
+
+  beforeEach(() => {
+    secondAccount = store.insertAccount('demo', 'alex@work.example', 'Alex Work', 1);
+    const base = { accountId: secondAccount, parentId: null, isFavorite: false };
+    secondInbox = store.insertFolder({ ...base, name: 'Inbox', role: 'inbox', sortOrder: 0 });
+    secondSent = store.insertFolder({ ...base, name: 'Sent Items', role: 'sent', sortOrder: 1 });
+    secondDeleted = store.insertFolder({
+      ...base,
+      name: 'Deleted Items',
+      role: 'deleted',
+      sortOrder: 2,
+    });
+  });
+
+  it('combines messages from every inbox in time order and leaves other folders out', () => {
+    const first = add({ receivedAt: 100 });
+    const middle = add({ accountId: secondAccount, folderId: secondInbox, receivedAt: 200 });
+    const newest = add({ receivedAt: 300 });
+    add({ folderId: archive, receivedAt: 400 });
+    add({ accountId: secondAccount, folderId: secondSent, receivedAt: 500 });
+
+    const page = store.listMessages('inbox', 'all', 0, 10);
+    expect(page.total).toBe(3);
+    expect(page.messages.map((entry) => entry.id)).toEqual([newest, middle, first]);
+    expect(store.countByTime('inbox', 'all', [250, 150])).toEqual([1, 1, 1]);
+  });
+
+  it('applies Focused, Other, filters, keepId and grouping across accounts', () => {
+    const focusedFirst = add({
+      receivedAt: 100,
+      isFocused: true,
+      from: { name: 'Anna', address: 'anna@x.example' },
+      to: [{ name: 'Alex', address: 'alex@mailbox.example' }],
+    });
+    const otherSecond = add({
+      accountId: secondAccount,
+      folderId: secondInbox,
+      receivedAt: 200,
+      isFocused: false,
+      isRead: true,
+      from: { name: 'Ben', address: 'ben@x.example' },
+      to: [{ name: 'Alex Work', address: 'alex@work.example' }],
+    });
+    const focusedSecond = add({
+      accountId: secondAccount,
+      folderId: secondInbox,
+      receivedAt: 300,
+      isFocused: true,
+      isRead: true,
+      from: { name: 'anna', address: 'anna2@x.example' },
+      to: [{ name: 'Someone', address: 'other@x.example' }],
+    });
+    const inArchive = add({ folderId: archive, isRead: true, receivedAt: 400 });
+
+    expect(store.listMessages('inbox', 'focused', 0, 10).messages.map((entry) => entry.id)).toEqual(
+      [focusedSecond, focusedFirst],
+    );
+    expect(store.listMessages('inbox', 'other', 0, 10).messages.map((entry) => entry.id)).toEqual([
+      otherSecond,
+    ]);
+    // "To me" checks each message against the address of its own account.
+    expect(
+      store.listMessages('inbox', 'all', 0, 10, { show: 'toMe' }).messages.map((entry) => entry.id),
+    ).toEqual([otherSecond, focusedFirst]);
+    expect(
+      store
+        .listMessages('inbox', 'all', 0, 10, { show: 'unread', keepId: focusedSecond })
+        .messages.map((entry) => entry.id),
+    ).toEqual([focusedSecond, focusedFirst]);
+    expect(
+      store
+        .listMessages('inbox', 'all', 0, 10, { show: 'unread', keepId: inArchive })
+        .messages.map((entry) => entry.id),
+    ).toEqual([focusedFirst]);
+
+    const bySender = { sort: { field: 'from', descending: false } } as const;
+    expect(
+      store
+        .countByGroup('inbox', 'all', bySender)
+        .map((group) => [group.value.toLowerCase(), group.count]),
+    ).toEqual([
+      ['anna', 2],
+      ['ben', 1],
+    ]);
+    expect(
+      store.listMessages('inbox', 'all', 0, 10, bySender).messages.map((entry) => entry.id),
+    ).toEqual([focusedSecond, focusedFirst, otherSecond]);
+  });
+
+  it('groups conversations across accounts and counts unread messages in inboxes only', () => {
+    const thread1 = store.insertThread(accountId);
+    const thread2 = store.insertThread(secondAccount);
+    add({ threadId: thread1, receivedAt: 100, isRead: false });
+    const head1 = add({ threadId: thread1, receivedAt: 300, isRead: true });
+    const head2 = add({
+      accountId: secondAccount,
+      folderId: secondInbox,
+      threadId: thread2,
+      receivedAt: 200,
+      isRead: true,
+    });
+    add({
+      accountId: secondAccount,
+      folderId: secondSent,
+      threadId: thread2,
+      receivedAt: 400,
+      isRead: false,
+      isFlagged: true,
+    });
+    add({
+      accountId: secondAccount,
+      folderId: secondDeleted,
+      threadId: thread2,
+      receivedAt: 500,
+      isRead: false,
+    });
+
+    const page = store.listMessages('inbox', 'all', 0, 10, { conversations: true });
+    expect(page.total).toBe(2);
+    expect(page.messages.map((entry) => entry.id)).toEqual([head1, head2]);
+    expect(page.messages[0]?.conversation).toMatchObject({ size: 2, unreadCount: 1 });
+    expect(page.messages[1]?.conversation).toMatchObject({
+      size: 2,
+      unreadCount: 0,
+      isFlagged: true,
+    });
+    expect(store.countByTime('inbox', 'all', [250], { conversations: true })).toEqual([1, 1]);
+  });
+
+  it('returns an empty list when no inbox exists', () => {
+    store.deleteAllAccounts();
+    expect(store.listMessages('inbox', 'all', 0, 10)).toEqual({
+      total: 0,
+      offset: 0,
+      messages: [],
+    });
+    expect(store.countByTime('inbox', 'all', [100])).toEqual([0, 0]);
+    expect(
+      store.countByGroup('inbox', 'all', { sort: { field: 'from', descending: false } }),
+    ).toEqual([]);
+  });
+});
+
 describe('drafts', () => {
   let drafts: number;
   const anna = { name: 'Anna Berg', address: 'anna.berg@bluepeak.example' };

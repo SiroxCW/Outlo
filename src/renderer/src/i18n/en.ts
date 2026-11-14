@@ -41,6 +41,7 @@ export const en = {
   'ribbon.layout': 'Layout',
   'ribbon.conversations': 'Group into conversations',
 
+  'folders.allInboxes': 'All inboxes',
   'folders.favorites': 'Favorites',
   'folders.addAccount': 'Add account',
   'folders.none': 'No folders yet',
@@ -135,6 +136,7 @@ export const en = {
   'list.focused': 'Focused',
   'list.other': 'Other',
   'list.empty': 'Nothing in this folder',
+  'list.emptyInboxes': 'Nothing in your inboxes',
   'list.emptyFiltered': 'No messages match this filter',
   'list.filter': 'Filter',
   'list.sort': 'Sort',

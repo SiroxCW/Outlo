@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useSyncExternalStore } from 'react';
-import type { ListEntry, ListFilter, MessageFilter, MessageSort } from '@shared/api';
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import type { ListEntry, ListFilter, ListTarget, MessageFilter, MessageSort } from '@shared/api';
 import { createDateGroups } from '../mail/dateGroups';
 import type { ListGroup } from '../mail/listLayout';
 import { groupLabel } from '../mail/sorting';
@@ -41,7 +41,7 @@ export class MessageListSource {
   private readonly listeners = new Set<() => void>();
 
   constructor(
-    readonly folderId: number,
+    readonly target: ListTarget,
     readonly filter: MessageFilter,
     readonly view: ListView,
   ) {
@@ -50,7 +50,7 @@ export class MessageListSource {
 
   private get query() {
     return {
-      folderId: this.folderId,
+      ...this.target,
       filter: this.filter,
       show: this.view.show,
       sort: this.view.sort,
@@ -174,21 +174,26 @@ export class MessageListSource {
 }
 
 export function useMessageList(
-  folderId: number | undefined,
+  target: number | 'inbox' | undefined,
+  inboxIds: readonly number[],
   filter: MessageFilter,
   { show, sort: { field, descending }, conversations }: ListView,
   openId: number | undefined,
 ) {
   const source = useMemo(
     () =>
-      folderId === undefined
+      target === undefined
         ? undefined
-        : new MessageListSource(folderId, filter, {
-            show,
-            sort: { field, descending },
-            conversations,
-          }),
-    [folderId, filter, show, field, descending, conversations],
+        : new MessageListSource(
+            target === 'inbox' ? { role: 'inbox' } : { folderId: target },
+            filter,
+            {
+              show,
+              sort: { field, descending },
+              conversations,
+            },
+          ),
+    [target, filter, show, field, descending, conversations],
   );
   const state = useSyncExternalStore(
     source?.subscribe ?? (() => () => undefined),
@@ -197,11 +202,23 @@ export function useMessageList(
 
   useEffect(() => source?.keep(openId), [source, openId]);
 
+  // Adding or removing an account changes which inboxes belong to the combined list.
+  const inboxKey = target === 'inbox' ? inboxIds.join(',') : '';
+  const seenInboxes = useRef({ source, inboxKey });
+  useEffect(() => {
+    const sameSource = seenInboxes.current.source === source;
+    const changed = seenInboxes.current.inboxKey !== inboxKey;
+    seenInboxes.current = { source, inboxKey };
+    if (sameSource && changed && target === 'inbox') source?.refresh();
+  }, [inboxKey, target, source]);
+
   useCoreEvents(
     (event) =>
       event.type === 'messages.changed' &&
       source !== undefined &&
-      event.payload.folderIds.includes(source.folderId),
+      (target === 'inbox'
+        ? event.payload.folderIds.some((id) => inboxIds.includes(id))
+        : event.payload.folderIds.includes(target!)),
     () => source?.refresh(),
   );
 

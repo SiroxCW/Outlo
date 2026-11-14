@@ -101,7 +101,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
 
   const { mailboxes, error } = useMailboxes();
   const syncStatus = useSyncStatus();
-  const [chosenFolderId, setChosenFolderId] = useState<number>();
+  const [chosenTarget, setChosenTarget] = useState<number | 'inboxes'>();
   const [inboxFilter, setInboxFilter] = useState<MessageFilter>('focused');
   const [show, setShow] = useState<ListFilter>('all');
   // The open message. Child: picked below its conversation, where it stands for itself only.
@@ -127,30 +127,43 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
   const [folderWidth, setFolderWidth] = useState(() => Number(settings.get('folderWidth', '240')));
   const [listWidth, setListWidth] = useState(() => Number(settings.get('listWidth', '360')));
 
-  // Until the user picks a folder, show the first inbox.
   const folders = useMemo(() => mailboxes?.folders ?? [], [mailboxes?.folders]);
-  const folder =
-    folders.find((entry) => entry.id === chosenFolderId) ??
-    folders.find((entry) => entry.role === 'inbox');
-  const filter: MessageFilter = folder?.role === 'inbox' ? inboxFilter : 'all';
+  const inboxIds = useMemo(
+    () => folders.filter((entry) => entry.role === 'inbox').map((entry) => entry.id),
+    [folders],
+  );
+  const allInboxes = chosenTarget === 'inboxes' && inboxIds.length > 0;
+  // Until the user picks a folder, show the first inbox.
+  const folder = allInboxes
+    ? undefined
+    : (folders.find((entry) => entry.id === chosenTarget) ??
+      folders.find((entry) => entry.role === 'inbox'));
+  const filter: MessageFilter = allInboxes || folder?.role === 'inbox' ? inboxFilter : 'all';
   // Each folder keeps its own sort. The filter is for the moment and ends with the folder.
   // Grouping into conversations holds for all folders, as in Outlook.
   const conversations = settings.get('conversations', 'on') === 'on';
   const setConversations = (on: boolean) => settings.set('conversations', on ? 'on' : 'off');
+  const sortKey = allInboxes ? 'sort.allInboxes' : folder ? `sort.${folder.id}` : undefined;
   const view: ListView = {
     show,
-    sort: parseSort(settings.get(`sort.${folder?.id}`, '')),
+    sort: parseSort(sortKey ? settings.get(sortKey, '') : ''),
     conversations,
   };
   const changeView = (next: ListView) => {
     setShow(next.show);
-    if (folder) settings.set(`sort.${folder.id}`, formatSort(next.sort));
+    if (sortKey) settings.set(sortKey, formatSort(next.sort));
   };
   const folderNames = useMemo(
     () => new Map(folders.map((entry) => [entry.id, entry.name])),
     [folders],
   );
-  const { source, state } = useMessageList(folder?.id, filter, view, selectedId);
+  const { source, state } = useMessageList(
+    allInboxes ? 'inbox' : folder?.id,
+    inboxIds,
+    filter,
+    view,
+    selectedId,
+  );
 
   const opened = useMessage(selectedId);
   const compose = useActiveCompose();
@@ -169,18 +182,31 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
   }, [message, selectedId]);
 
   const searching = search.trim() !== '';
+  const listFolderId = searching
+    ? undefined
+    : (folder?.id ??
+      (allInboxes && message
+        ? folders.find((entry) => entry.accountId === message.accountId && entry.role === 'inbox')
+            ?.id
+        : undefined));
 
   // What an action is for. In conversation view the row of a conversation stands for all its
   // messages in the folder, as in Outlook.
   const targets = async (): Promise<number[]> => {
     if (!message) return [];
-    if (!conversations || selection?.child || searching || !folder || message.threadId === null) {
+    if (
+      !conversations ||
+      selection?.child ||
+      searching ||
+      listFolderId === undefined ||
+      message.threadId === null
+    ) {
       return [message.id];
     }
     const all = await window.outlo
-      .request('conversations.get', { messageId: message.id, folderId: folder.id })
+      .request('conversations.get', { messageId: message.id, folderId: listFolderId })
       .catch(() => []);
-    const ids = all.filter((entry) => entry.folderId === folder.id).map((entry) => entry.id);
+    const ids = all.filter((entry) => entry.folderId === listFolderId).map((entry) => entry.id);
     return ids.includes(message.id) ? ids : [message.id];
   };
 
@@ -231,8 +257,16 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
   // A message taken back, or refused by the provider, opens as a draft again.
   const notices = useSendNotices((id) => setSelection({ id, child: false }), selectedId);
   const undoSend = Number(settings.get(UNDO_SEND_SETTING, String(DEFAULT_UNDO_SEND)));
+  const ownAddresses = useMemo(
+    () =>
+      allInboxes && !searching
+        ? new Set((mailboxes?.accounts ?? []).map((entry) => entry.email.trim().toLowerCase()))
+        : undefined,
+    [allInboxes, searching, mailboxes?.accounts],
+  );
   const reading = {
-    showFrom: mailAccounts.length > 1,
+    showFrom: mailAccounts.length > 1 || (allInboxes && !searching),
+    ownAddresses,
     onRespond: respond,
     // After a draft was sent or thrown away, the message it answered is shown again.
     onClosed: (sourceId: number | null, sent?: SentMessage) => {
@@ -282,6 +316,14 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
     next: () => !webAccount && !searching && list.current?.step(1),
     previous: () => !webAccount && !searching && list.current?.step(-1),
   });
+
+  const selectList = (next: number | 'inboxes') => {
+    setChosenWebAccountId(undefined);
+    setChosenTarget(next);
+    setSelection(undefined);
+    setShow('all');
+    setSearch('');
+  };
 
   return (
     // No class of our own on the provider: Fluent copies the provider's classes to the layer
@@ -394,20 +436,18 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
                         onAddAccount={session.demo ? undefined : () => setAddingAccount(true)}
                         onRemoveAccount={session.demo ? undefined : setRemoving}
                         syncStatus={syncStatus}
-                        selectedFolderId={searching || webAccount ? undefined : folder?.id}
+                        selectedFolderId={
+                          searching || webAccount || allInboxes ? undefined : folder?.id
+                        }
+                        selectedAllInboxes={!searching && !webAccount && allInboxes}
                         selectedWebAccountId={webAccount?.id}
                         onSelectWeb={(accountId) => {
                           setChosenWebAccountId(accountId);
                           setSearch('');
                         }}
                         onFullSignIn={setAddingAccount}
-                        onSelect={(folderId) => {
-                          setChosenWebAccountId(undefined);
-                          setChosenFolderId(folderId);
-                          setSelection(undefined);
-                          setShow('all');
-                          setSearch('');
-                        }}
+                        onSelect={selectList}
+                        onSelectAllInboxes={() => selectList('inboxes')}
                       />
                     </div>
                     <Splitter
@@ -448,6 +488,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
                         <MessageList
                           commands={list}
                           folder={folder}
+                          allInboxes={allInboxes}
                           folders={folders}
                           filter={filter}
                           view={view}
@@ -478,7 +519,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
                         <ConversationPane
                           selected={{ ...opened, message }}
                           dark={dark}
-                          listFolderId={searching ? undefined : folder?.id}
+                          listFolderId={listFolderId}
                           folderNames={folderNames}
                           {...reading}
                         />
@@ -510,6 +551,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
           // Forget the choice of a removed account, so the next one can take its place.
           onRemoved={() => {
             if (removing.id === chosenWebAccountId) setChosenWebAccountId(undefined);
+            if (message?.accountId === removing.id) setSelection(undefined);
           }}
           onClose={() => setRemoving(undefined)}
         />

@@ -21,6 +21,7 @@ import {
   FolderRegular,
   GlobeRegular,
   MailArrowUpRegular,
+  MailInboxAllRegular,
   MailInboxRegular,
   MoreHorizontalRegular,
   PersonAddRegular,
@@ -121,7 +122,9 @@ const ROLE_ICONS: Record<FolderRole, ReactElement> = {
 interface FolderPaneProps {
   mailboxes: Mailboxes;
   selectedFolderId: number | undefined;
+  selectedAllInboxes: boolean;
   onSelect(folderId: number): void;
+  onSelectAllInboxes(): void;
   // Missing in the demo, where accounts cannot be added or removed.
   onAddAccount?: () => void;
   onRemoveAccount?: (account: Account) => void;
@@ -256,9 +259,31 @@ export function FolderPane(props: FolderPaneProps) {
       ...tree(accountId, folder.id, depth + 1),
     ]);
 
+  const inboxes = mailboxes.folders.filter((folder) => folder.role === 'inbox');
+  const allInboxesUnread = inboxes.reduce((sum, folder) => sum + folder.unreadCount, 0);
   const favorites = mailboxes.folders.filter((folder) => folder.isFavorite);
   return (
     <nav className={styles.root}>
+      {inboxes.length > 0 && (
+        <>
+          <button
+            type="button"
+            className={mergeClasses(styles.row, props.selectedAllInboxes && styles.selected)}
+            style={{ paddingLeft: 8 }}
+            aria-current={props.selectedAllInboxes}
+            onClick={props.onSelectAllInboxes}
+          >
+            <span className={styles.icon}>
+              <MailInboxAllRegular />
+            </span>
+            <span className={styles.name}>{t('folders.allInboxes')}</span>
+            {allInboxesUnread > 0 && (
+              <span className={mergeClasses(styles.count, styles.unread)}>{allInboxesUnread}</span>
+            )}
+          </button>
+          <div className={styles.divider} />
+        </>
+      )}
       {favorites.length > 0 && (
         <>
           {section('favorites', t('folders.favorites'))}

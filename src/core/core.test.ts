@@ -116,6 +116,38 @@ describe('core', () => {
     expect(messages[0]!.receivedAt).toBeGreaterThanOrEqual(messages.at(-1)!.receivedAt);
   });
 
+  it('combines every inbox when asked for role inbox', async () => {
+    const { client, folders } = await startSeeded();
+    const inboxes = folders.filter((folder) => folder.role === 'inbox');
+    expect(inboxes.length).toBeGreaterThan(1);
+    const expectedTotal = inboxes.reduce((sum, folder) => sum + folder.totalCount, 0);
+    const inboxIds = new Set(inboxes.map((folder) => folder.id));
+
+    const page = await client.request('messages.list', {
+      role: 'inbox',
+      filter: 'all',
+      offset: 0,
+      limit: 500,
+    });
+    expect(page.total).toBe(expectedTotal);
+    expect(page.messages.every((message) => inboxIds.has(message.folderId))).toBe(true);
+    expect(new Set(page.messages.map((message) => message.accountId)).size).toBeGreaterThan(1);
+
+    const [counted] = await client.request('messages.countByTime', {
+      role: 'inbox',
+      filter: 'all',
+      boundaries: [],
+    });
+    expect(counted).toBe(expectedTotal);
+
+    const groups = await client.request('messages.countByGroup', {
+      role: 'inbox',
+      filter: 'all',
+      sort: { field: 'importance', descending: true },
+    });
+    expect(groups.reduce((sum, group) => sum + group.count, 0)).toBe(expectedTotal);
+  });
+
   it('creates the body of a demo message when it is first opened and keeps it', async () => {
     const { client, inbox } = await startSeeded();
     const [summary] = (
@@ -462,6 +494,10 @@ describe('core', () => {
     await expect(list({ limit: 0 })).rejects.toThrow('limit');
     await expect(list({ offset: -1 })).rejects.toThrow('offset');
     await expect(list({ folderId: '1; DROP TABLE messages' })).rejects.toThrow('folderId');
+    await expect(list({ role: 'inbox' })).rejects.toThrow('role');
+    await expect(
+      raw('messages.list', { role: 'sent', filter: 'all', offset: 0, limit: 10 }),
+    ).rejects.toThrow('role');
     await expect(list({ filter: "all' OR 1=1" })).rejects.toThrow('filter');
     await expect(list({ show: 'everything' })).rejects.toThrow('show');
     await expect(list({ sort: 'date' })).rejects.toThrow('sort');

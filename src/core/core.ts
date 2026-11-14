@@ -41,6 +41,7 @@ import { SyncEngine } from './sync/engine';
 import * as check from './validate';
 
 const FILTERS: readonly MessageFilter[] = ['all', 'focused', 'other'];
+const LIST_ROLES = ['inbox'] as const;
 const LIST_FILTERS: readonly ListFilter[] = ['all', 'unread', 'flagged', 'toMe', 'hasFiles'];
 const SORT_FIELDS: readonly SortField[] = ['date', 'from', 'subject', 'importance', 'flag'];
 const MOVE_ROLES: readonly MoveRole[] = ['inbox', 'deleted', 'archive', 'junk'];
@@ -60,6 +61,14 @@ export interface CoreOptions {
   fetch?: Fetch;
   // How pictures from the internet are fetched. Without it none are.
   loadImage?: ImageLoader;
+}
+
+function listTarget(input: Record<string, unknown>): number | (typeof LIST_ROLES)[number] {
+  if (input.role !== undefined) {
+    if (input.folderId !== undefined) throw new Error('folderId and role cannot both be set');
+    return check.oneOf(input.role, 'role', LIST_ROLES);
+  }
+  return check.id(input.folderId, 'folderId');
 }
 
 // The optional filter and sort of a message list. Fields that are left out keep their default.
@@ -158,7 +167,7 @@ export function createCore(options: CoreOptions) {
       'messages.list': (params) => {
         const input = check.record(params, 'params');
         return store.listMessages(
-          check.id(input.folderId, 'folderId'),
+          listTarget(input),
           check.oneOf(input.filter, 'filter', FILTERS),
           check.integer(input.offset, 'offset', 0, Number.MAX_SAFE_INTEGER),
           check.integer(input.limit, 'limit', 1, MAX_PAGE_SIZE),
@@ -169,7 +178,7 @@ export function createCore(options: CoreOptions) {
       'messages.countByTime': (params) => {
         const input = check.record(params, 'params');
         return store.countByTime(
-          check.id(input.folderId, 'folderId'),
+          listTarget(input),
           check.oneOf(input.filter, 'filter', FILTERS),
           check.timestamps(input.boundaries, 'boundaries', MAX_TIME_BOUNDARIES),
           listOptions(input),
@@ -179,7 +188,7 @@ export function createCore(options: CoreOptions) {
       'messages.countByGroup': (params) => {
         const input = check.record(params, 'params');
         return store.countByGroup(
-          check.id(input.folderId, 'folderId'),
+          listTarget(input),
           check.oneOf(input.filter, 'filter', FILTERS),
           listOptions(input),
         );

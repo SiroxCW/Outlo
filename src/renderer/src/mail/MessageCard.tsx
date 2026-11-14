@@ -101,6 +101,8 @@ export interface MessageCardProps {
   size: 'fill' | 'fit';
   // Set when the message lies in another folder than the list, like an answer in Sent Items.
   folderName?: string;
+  // In All inboxes, own addresses are shown next to their name.
+  ownAddresses?: ReadonlySet<string>;
   // Clicking the header folds the message, in a conversation.
   onHeaderClick?(): void;
   onRespond?(kind: ResponseKind): void;
@@ -115,6 +117,7 @@ export function MessageCard({
   dark,
   size,
   folderName,
+  ownAddresses,
   onHeaderClick,
   onRespond,
 }: MessageCardProps) {
@@ -191,11 +194,11 @@ export function MessageCard({
             <span className={styles.sender}>{senderName}</span> &lt;{message.from.address}&gt;
           </div>
           <div className={styles.line}>
-            {t('reading.to')} {formatAddresses(message.to)}
+            {t('reading.to')} {formatAddresses(message.to, ownAddresses)}
           </div>
           {message.cc.length > 0 && (
             <div className={styles.line}>
-              {t('reading.cc')} {formatAddresses(message.cc)}
+              {t('reading.cc')} {formatAddresses(message.cc, ownAddresses)}
             </div>
           )}
           {folderName && <div className={styles.folder}>{folderName}</div>}

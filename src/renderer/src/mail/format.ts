@@ -31,8 +31,24 @@ export function formatFullDate(timestamp: number): string {
   return full.format(timestamp).replaceAll(',', '');
 }
 
-export function formatAddresses(addresses: Address[]): string {
-  return addresses.map((address) => address.name || address.address).join('; ');
+// Formats a person by name, or by address when there is no name. For addresses in showEmailFor,
+// includes the email next to the name ("Name (email)").
+export function formatAddress(address: Address, showEmailFor?: ReadonlySet<string>): string {
+  const name = address.name.trim();
+  const email = address.address.trim();
+  if (!name) return email;
+  if (
+    showEmailFor?.has(email.toLowerCase()) &&
+    email !== '' &&
+    name.toLowerCase() !== email.toLowerCase()
+  ) {
+    return `${name} (${email})`;
+  }
+  return name;
+}
+
+export function formatAddresses(addresses: Address[], showEmailFor?: ReadonlySet<string>): string {
+  return addresses.map((address) => formatAddress(address, showEmailFor)).join('; ');
 }
 
 export function formatSize(bytes: number): string {

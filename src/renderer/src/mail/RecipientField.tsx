@@ -18,6 +18,7 @@ import {
 import type { Address } from '@shared/api';
 import { t } from '../i18n';
 import { endsAddress, isValidAddress, parseAddresses, takesSuggestion } from './addresses';
+import { formatAddress } from './format';
 
 // The most people suggested below a line.
 const SHOWN = 8;
@@ -90,6 +91,8 @@ interface RecipientFieldProps {
   autoFocus?: boolean;
   // Buttons at the end of the line, like Cc and Bcc.
   children?: ReactNode;
+  // In All inboxes, own addresses are shown next to their name.
+  ownAddresses?: ReadonlySet<string>;
   // People who fit what was typed, best first.
   suggest?(query: string): Promise<Address[]>;
 }
@@ -102,6 +105,7 @@ export function RecipientField({
   onChange,
   autoFocus,
   children,
+  ownAddresses,
   suggest,
 }: RecipientFieldProps) {
   const styles = useStyles();
@@ -209,7 +213,7 @@ export function RecipientField({
                 title={entry.address}
                 className={isValidAddress(entry.address) ? undefined : styles.invalid}
               >
-                {entry.name || entry.address}
+                {formatAddress(entry, ownAddresses)}
               </Tag>
             ))}
           </TagGroup>

@@ -29,6 +29,8 @@ export function ReadingPlaceholder({ loading }: { loading: boolean }) {
 export interface ReadingActions {
   // Set when the user has more than one account, so a draft shows who writes it.
   showFrom: boolean;
+  // In All inboxes, own addresses are shown next to their name.
+  ownAddresses?: ReadonlySet<string>;
   onRespond(kind: ResponseKind, messageId: number): void;
   onClosed(sourceId: number | null, sent?: SentMessage): void;
 }
@@ -40,7 +42,14 @@ interface ReadingPaneProps extends ReadingActions {
 }
 
 // One message, when the list shows messages one by one. A draft written here opens in the editor.
-export function ReadingPane({ open, dark, showFrom, onRespond, onClosed }: ReadingPaneProps) {
+export function ReadingPane({
+  open,
+  dark,
+  showFrom,
+  ownAddresses,
+  onRespond,
+  onClosed,
+}: ReadingPaneProps) {
   const styles = useReadingStyles();
   const { message } = open;
   if (!message) return <ReadingPlaceholder loading={message === undefined} />;
@@ -48,7 +57,14 @@ export function ReadingPane({ open, dark, showFrom, onRespond, onClosed }: Readi
     <article className={styles.root}>
       <h1 className={styles.subject}>{message.subject || t('reading.noSubject')}</h1>
       {message.isDraft ? (
-        <Compose id={message.id} size="fill" dark={dark} showFrom={showFrom} onClosed={onClosed} />
+        <Compose
+          id={message.id}
+          size="fill"
+          dark={dark}
+          showFrom={showFrom}
+          ownAddresses={ownAddresses}
+          onClosed={onClosed}
+        />
       ) : (
         <MessageCard
           key={message.id}
@@ -56,6 +72,7 @@ export function ReadingPane({ open, dark, showFrom, onRespond, onClosed }: Readi
           message={message}
           dark={dark}
           size="fill"
+          ownAddresses={ownAddresses}
           onRespond={(kind) => onRespond(kind, message.id)}
         />
       )}
