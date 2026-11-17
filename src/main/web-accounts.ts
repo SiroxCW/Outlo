@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import {
   app,
   BrowserWindow,
@@ -27,18 +27,20 @@ import {
   type WebPage,
 } from '@shared/api';
 import { isSafeExternalUrl } from '@shared/links';
+import { createLog } from '@shared/log';
 import { isDemoSession, requestCore } from './core-process';
 import { isTrustedSender } from './renderer-site';
 import {
   classifyWebUrl,
   hostOf,
-  isSignInHandOff,
   mayLoadInWebView,
   moduleOf,
   OUTLOOK_STYLE,
   pageUrl,
   plainUserAgent,
+  shouldRestartSignIn,
   startUrl,
+  WebNavigationTracker,
 } from './web-policy';
 
 // An account in web mode shows Outlook on the web in a view of its own. Each account has its
@@ -60,20 +62,36 @@ const accounts = new Map<string, WebAccount>();
 const bySession = new WeakMap<Session, WebAccount>();
 let shown: { account: WebAccount; window: BrowserWindow } | undefined;
 
+const log = createLog('web');
+
 // Sign-in servers of the user's own organization that the user allowed, per account.
 const hostsFile = () => join(app.getPath('userData'), 'web-accounts.json');
+let allowedHostsCache: Record<string, string[]> | undefined;
+
 function readAllowedHosts(): Record<string, string[]> {
+  if (allowedHostsCache) return allowedHostsCache;
   try {
-    return JSON.parse(readFileSync(hostsFile(), 'utf8')) as Record<string, string[]>;
+    const parsed = JSON.parse(readFileSync(hostsFile(), 'utf8')) as unknown;
+    allowedHostsCache =
+      parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, string[]>)
+        : {};
   } catch {
-    return {};
+    allowedHostsCache = {};
   }
+  return allowedHostsCache;
 }
 function writeAllowedHosts(key: string, hosts: string[] | undefined): void {
-  const all = readAllowedHosts();
+  const all = { ...readAllowedHosts() };
   if (hosts) all[key] = hosts;
   else delete all[key];
-  writeFileSync(hostsFile(), JSON.stringify(all), { mode: 0o600 });
+  allowedHostsCache = all;
+  try {
+    mkdirSync(dirname(hostsFile()), { recursive: true });
+    writeFileSync(hostsFile(), JSON.stringify(all), { mode: 0o600 });
+  } catch (error) {
+    log.warn('Allowed sign-in servers could not be saved', {}, error);
+  }
 }
 
 // The session of an account, set up before anything is loaded in it. The key is a random name
@@ -111,7 +129,14 @@ function openOutside(url: string): void {
 
 // Microsoft's sign-in page wants to continue somewhere else. Only the user can tell whether
 // that is the sign-in page of their organization.
-async function askForSignInServer(contents: WebContents, key: string, url: string): Promise<void> {
+async function askForSignInServer(
+  account: WebAccount,
+  contents: WebContents,
+  key: string,
+  url: string,
+  fromNavigation: boolean,
+  onAnswered: () => void,
+): Promise<void> {
   const host = hostOf(url);
   const window = shown?.window ?? BrowserWindow.getAllWindows()[0];
   if (!host || !window) return;
@@ -126,10 +151,45 @@ async function askForSignInServer(contents: WebContents, key: string, url: strin
     defaultId: 0,
     cancelId: 0,
   });
-  if (response === 1) openOutside(url);
-  if (response !== 2 || contents.isDestroyed()) return;
+  log.info('Sign-in server prompt answered', {
+    response,
+    destroyed: contents.isDestroyed(),
+    fromNavigation,
+  });
+  if (response === 1) {
+    onAnswered();
+    openOutside(url);
+    return;
+  }
+  if (response !== 2) {
+    if (response !== 0) log.warn('Unexpected sign-in server prompt response', { response });
+    onAnswered();
+    return;
+  }
+
   writeAllowedHosts(key, [...new Set([...(readAllowedHosts()[key] ?? []), host])]);
-  void contents.loadURL(url);
+  onAnswered();
+
+  const target = contents.isDestroyed() ? account.view?.webContents : contents;
+  if (!target || target.isDestroyed()) return;
+  const restart = startUrl(account.email, account.kind);
+  const next = shouldRestartSignIn(url, fromNavigation, target === account.view?.webContents)
+    ? restart
+    : url;
+  try {
+    await target.loadURL(next);
+  } catch (error) {
+    log.warn(
+      'Sign-in page could not be loaded after allowing host',
+      { restarted: next === restart },
+      error,
+    );
+    if (next !== restart && !target.isDestroyed()) {
+      await target.loadURL(restart).catch((retryError) => {
+        log.warn('Sign-in restart failed', {}, retryError);
+      });
+    }
+  }
 }
 
 // Applied to everything that runs in the session of a web account: the view itself and the
@@ -139,16 +199,42 @@ export function guardWebAccountContents(contents: WebContents): void {
   const key = [...accounts].find(([, entry]) => entry === account)?.[0];
   if (!account || !key) return;
   const allowed = () => readAllowedHosts()[key] ?? [];
+  const tracker = new WebNavigationTracker();
+  let asking = false;
 
-  const guard = (event: Electron.Event, url: string, isMainFrame: boolean) => {
+  const guard = (
+    event: Electron.Event,
+    url: string,
+    isMainFrame: boolean,
+    fromNavigation: boolean,
+  ) => {
     // Frames inside Outlook load from many Microsoft addresses. Only the page itself is guarded.
-    if (!isMainFrame || mayLoadInWebView(url, allowed())) return;
+    if (!isMainFrame) return;
+    const action = tracker.decide(contents.getURL(), url, allowed());
+    if (action === 'allow') return;
     event.preventDefault();
-    if (isSignInHandOff(contents.getURL(), url)) void askForSignInServer(contents, key, url);
-    else openOutside(url);
+    if (action === 'askSignIn') {
+      if (asking) return;
+      asking = true;
+      void askForSignInServer(account, contents, key, url, fromNavigation, () => {
+        asking = false;
+      }).finally(() => {
+        asking = false;
+      });
+    } else {
+      openOutside(url);
+    }
   };
-  contents.on('will-navigate', (event) => guard(event, event.url, event.isMainFrame));
-  contents.on('will-redirect', (event) => guard(event, event.url, event.isMainFrame));
+  contents.on('did-start-navigation', (event) => {
+    if (event.isMainFrame && !event.isSameDocument) tracker.start(event.url, allowed());
+  });
+  contents.on('will-navigate', (event) => guard(event, event.url, event.isMainFrame, true));
+  contents.on('will-redirect', (event) => guard(event, event.url, event.isMainFrame, false));
+  contents.on('did-navigate', () => tracker.finish());
+  contents.on('did-finish-load', () => tracker.finish());
+  contents.on('did-fail-load', (_event, _code, _description, _url, isMainFrame) => {
+    if (isMainFrame) tracker.finish();
+  });
 
   contents.setWindowOpenHandler(({ url }) => {
     // Outlook starts some windows empty and fills them afterwards. The guard above covers

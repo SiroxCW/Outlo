@@ -6,15 +6,21 @@ import type { WebAccountKind, WebModule, WebPage } from '@shared/api';
 const OUTLOOK_HOSTS = new Set([
   'outlook.office.com',
   'outlook.office365.com',
+  'outlook.office365.us',
   'outlook.cloud.microsoft',
   'outlook.live.com',
+  'outlook.com',
 ]);
 
 // Microsoft's own sign-in pages, including the ones for a second factor.
 const SIGN_IN_HOSTS = new Set([
   'login.microsoftonline.com',
+  'login.microsoftonline.us',
   'login.microsoft.com',
   'login.windows.net',
+  'sts.windows.net',
+  'autologon.microsoftazuread-sso.com',
+  'passwordreset.microsoftonline.com',
   'login.live.com',
   'account.live.com',
   'mysignins.microsoft.com',
@@ -57,12 +63,65 @@ export function mayLoadInWebView(address: string, allowedHosts: readonly string[
 }
 
 // Many organizations sign their people in on a server of their own. Microsoft's sign-in page
-// sends the user there, so this is the one moment where an unknown address may be a sign-in page.
-// The user is asked before it is loaded.
-export function isSignInHandOff(from: string, to: string): boolean {
-  if (classifyWebUrl(from) !== 'signIn' || classifyWebUrl(to) !== 'external') return false;
+// (or an already allowed sign-in server) sends the user there, so this is the one moment where
+// an unknown address may be a sign-in page. The user is asked before it is loaded.
+export function isSignInHandOff(
+  from: string,
+  to: string,
+  allowedHosts: readonly string[] = [],
+): boolean {
+  const origin = classifyWebUrl(from, allowedHosts);
+  if (
+    (origin !== 'signIn' && origin !== 'allowed') ||
+    classifyWebUrl(to, allowedHosts) !== 'external'
+  ) {
+    return false;
+  }
   // Microsoft's own pages, like its privacy statement, are never an organization's sign-in.
   return /^https:/i.test(to) && !/(^|\.)microsoft\.com$/.test(hostOf(to));
+}
+
+// Tracks the current main-frame address across server-side redirects, where WebContents.getURL()
+// still holds the previous page.
+export class WebNavigationTracker {
+  private pending: string | undefined;
+
+  start(url: string, allowedHosts: readonly string[] = []): void {
+    if (mayLoadInWebView(url, allowedHosts)) this.pending = url;
+  }
+
+  finish(): void {
+    this.pending = undefined;
+  }
+
+  decide(
+    committedUrl: string,
+    nextUrl: string,
+    allowedHosts: readonly string[] = [],
+  ): 'allow' | 'askSignIn' | 'openOutside' {
+    if (mayLoadInWebView(nextUrl, allowedHosts)) {
+      this.pending = nextUrl;
+      return 'allow';
+    }
+    const from = this.pending ?? committedUrl;
+    return isSignInHandOff(from, nextUrl, allowedHosts) ? 'askSignIn' : 'openOutside';
+  }
+}
+
+// A blocked form POST loses its body, and an address with no query cannot carry a SAML request
+// in GET. Restarting from Outlook replays the sign-in hand-off whole.
+export function shouldRestartSignIn(
+  url: string,
+  fromNavigation: boolean,
+  isMainView: boolean,
+): boolean {
+  if (!isMainView) return false;
+  if (fromNavigation) return true;
+  try {
+    return new URL(url).search === '';
+  } catch {
+    return true;
+  }
 }
 
 export function hostOf(address: string): string {

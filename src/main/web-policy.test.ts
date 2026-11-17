@@ -7,7 +7,9 @@ import {
   moduleOf,
   pageUrl,
   plainUserAgent,
+  shouldRestartSignIn,
   startUrl,
+  WebNavigationTracker,
 } from './web-policy';
 
 describe('classifyWebUrl', () => {
@@ -16,8 +18,13 @@ describe('classifyWebUrl', () => {
     ['https://outlook.office365.com/owa/', 'outlook'],
     ['https://outlook.cloud.microsoft/mail/inbox', 'outlook'],
     ['https://outlook.live.com/mail/0/', 'outlook'],
+    ['https://outlook.com/owa/', 'outlook'],
+    ['https://outlook.office365.us/mail/', 'outlook'],
     ['https://OUTLOOK.office.com./mail/', 'outlook'],
     ['https://login.microsoftonline.com/common/oauth2/authorize?x=1', 'signIn'],
+    ['https://login.microsoftonline.us/common/oauth2/authorize?x=1', 'signIn'],
+    ['https://sts.windows.net/tenant/saml2', 'signIn'],
+    ['https://autologon.microsoftazuread-sso.com/tenant/winauth/sso', 'signIn'],
     ['https://login.live.com/login.srf', 'signIn'],
     ['https://mysignins.microsoft.com/security-info', 'signIn'],
     ['https://sts.company.example/adfs/ls/', 'external'],
@@ -54,6 +61,11 @@ describe('isSignInHandOff', () => {
   const signIn = 'https://login.microsoftonline.com/common/login';
   it("is a jump from Microsoft's sign-in page to an unknown secure address", () => {
     expect(isSignInHandOff(signIn, 'https://sts.company.example/adfs/ls/')).toBe(true);
+    expect(
+      isSignInHandOff('https://sts.company.example/adfs/ls/', 'https://mfa.company.example/', [
+        'sts.company.example',
+      ]),
+    ).toBe(true);
   });
 
   it.each([
@@ -66,6 +78,58 @@ describe('isSignInHandOff', () => {
     [signIn, 'file:///etc/passwd'],
     ['about:blank', 'https://sts.company.example/'],
   ])('is not a jump from %s to %s', (from, to) => expect(isSignInHandOff(from, to)).toBe(false));
+});
+
+describe('WebNavigationTracker', () => {
+  it('recognizes a school SSO redirect chained right after Microsoft sign-in', () => {
+    const tracker = new WebNavigationTracker();
+    const outlook = 'https://outlook.office.com/mail/?login_hint=user%40school.example';
+    const msLogin = 'https://login.microsoftonline.com/common/oauth2/authorize?login_hint=x';
+    const schoolSso = 'https://sso.school.example/adfs/ls/?SAMLRequest=abc';
+
+    // Outlook committed its splash screen, then jumped to Microsoft sign-in, which 302-redirected
+    // immediately to the school server before committing.
+    expect(tracker.decide(outlook, msLogin)).toBe('allow');
+    expect(tracker.decide(outlook, schoolSso)).toBe('askSignIn');
+    tracker.finish();
+
+    // Once the user allows the school server, a second hop to an MFA host also asks.
+    tracker.start(schoolSso, ['sso.school.example']);
+    expect(
+      tracker.decide(outlook, 'https://mfa.school.example/login', ['sso.school.example']),
+    ).toBe('askSignIn');
+  });
+
+  it('still opens external links from Outlook outside the app once loaded', () => {
+    const tracker = new WebNavigationTracker();
+    const outlook = 'https://outlook.office.com/mail/0/inbox';
+    tracker.start('https://login.microsoftonline.com/common/login');
+    expect(tracker.decide('', outlook)).toBe('allow');
+    tracker.finish();
+
+    expect(tracker.decide(outlook, 'https://example.com/article')).toBe('openOutside');
+  });
+});
+
+describe('shouldRestartSignIn', () => {
+  it('restarts on blocked main-view navigations and redirects without query parameters', () => {
+    expect(
+      shouldRestartSignIn('https://idp.school.example/idp/profile/SAML2/POST/SSO', true, true),
+    ).toBe(true);
+    expect(
+      shouldRestartSignIn('https://idp.school.example/adfs/ls/?wa=wsignin1.0', true, true),
+    ).toBe(true);
+    expect(shouldRestartSignIn('https://idp.school.example/sso', false, true)).toBe(true);
+  });
+
+  it('keeps redirect targets that carry query parameters and popup windows', () => {
+    expect(shouldRestartSignIn('https://idp.school.example/sso?SAMLRequest=abc', false, true)).toBe(
+      false,
+    );
+    expect(
+      shouldRestartSignIn('https://idp.school.example/idp/profile/SAML2/POST/SSO', true, false),
+    ).toBe(false);
+  });
 });
 
 describe('startUrl', () => {
