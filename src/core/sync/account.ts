@@ -1,4 +1,4 @@
-import type { AccountSyncStatus, FolderRole, SyncState } from '@shared/api';
+import type { AccountSyncStatus, FolderRole, MessageSummary, SyncState } from '@shared/api';
 import { createLog } from '@shared/log';
 import { GraphError, OfflineError, SignInNeededError, type GraphClient } from '../graph/client';
 import type { MailStore, SyncFolder } from '../mail/store';
@@ -28,6 +28,8 @@ export interface SyncEvents {
   statusChanged(): void;
   // The provider refused to send these messages.
   sendRefused(messageIds: number[]): void;
+  // New unread mail in an inbox, newest first.
+  mailArrived(messages: MessageSummary[]): void;
 }
 
 export interface AccountSyncOptions {
@@ -302,6 +304,7 @@ export class AccountSync {
       // A first read of a folder does not need that: its counters are fresh.
       if (!result.more && !fromStart) this.foldersAt = undefined;
     }
+    if (result.arrived.length > 0) events.mailArrived(result.arrived);
     return 0;
   }
 }

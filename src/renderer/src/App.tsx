@@ -10,6 +10,9 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_UNDO_SEND,
+  NOTIFY_CHOICES,
+  NOTIFY_SETTING,
+  NOTIFY_SOUND_SETTING,
   UNDO_SEND_SETTING,
   type Account,
   type CoreRequests,
@@ -18,6 +21,8 @@ import {
   type Message,
   type MessageFilter,
   type MoveRole,
+  type NoticeTarget,
+  type NotifyChoice,
   type ResponseKind,
   type SessionInfo,
   type TitleBarStyle,
@@ -39,6 +44,7 @@ import { useActiveCompose } from './mail/composeActions';
 import type { SentMessage } from './mail/Compose';
 import { ConversationPane } from './mail/ConversationPane';
 import { MessageList, type ListCommands } from './mail/MessageList';
+import { useNewMailNotices } from './mail/NewMailNotices';
 import { formatSort, parseSort } from './mail/sorting';
 import { ReadingPane } from './mail/ReadingPane';
 import { SearchResults } from './mail/SearchResults';
@@ -257,6 +263,36 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
   // A message taken back, or refused by the provider, opens as a draft again.
   const notices = useSendNotices((id) => setSelection({ id, child: false }), selectedId);
   const undoSend = Number(settings.get(UNDO_SEND_SETTING, String(DEFAULT_UNDO_SEND)));
+  const savedNotify = settings.get(NOTIFY_SETTING, 'focused') as NotifyChoice;
+  const notify = NOTIFY_CHOICES.includes(savedNotify) ? savedNotify : 'focused';
+  const notifySound = settings.get(NOTIFY_SOUND_SETTING, 'on') === 'on';
+  useNewMailNotices(notify, notifySound);
+  // A click on a notice opens its message in its folder, or the inbox of its account. All
+  // inboxes stay open when they are, as new mail shows there too.
+  useEffect(() => {
+    const open = async (target: NoticeTarget) => {
+      const opened =
+        'messageId' in target
+          ? await window.outlo.request('messages.get', { id: target.messageId })
+          : null;
+      const all = await window.outlo.request('folders.list', undefined);
+      const place = all.find((entry) =>
+        opened
+          ? entry.id === opened.folderId
+          : 'accountId' in target && entry.accountId === target.accountId && entry.role === 'inbox',
+      );
+      if (!place) return;
+      setChosenWebAccountId(undefined);
+      setChosenTarget((current) =>
+        current === 'inboxes' && place.role === 'inbox' ? current : place.id,
+      );
+      setInboxFilter(opened?.isFocused === false ? 'other' : 'focused');
+      setShow('all');
+      setSearch('');
+      setSelection(opened ? { id: opened.id, child: false } : undefined);
+    };
+    return window.outlo.notifications.onOpen((target) => void open(target).catch(() => {}));
+  }, []);
   const ownAddresses = useMemo(
     () =>
       allInboxes && !searching
@@ -352,6 +388,10 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
             onConversations={setConversations}
             undoSend={undoSend}
             onUndoSend={(seconds) => settings.set(UNDO_SEND_SETTING, String(seconds))}
+            notify={notify}
+            onNotify={(choice) => settings.set(NOTIFY_SETTING, choice)}
+            notifySound={notifySound}
+            onNotifySound={(on) => settings.set(NOTIFY_SOUND_SETTING, on ? 'on' : 'off')}
             onOpenChange={setSettingsOpen}
           />
         </TitleBar>

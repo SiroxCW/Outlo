@@ -31,6 +31,7 @@ import { isValidAddress } from '@shared/addresses';
 import { createLog } from '@shared/log';
 import { createClient, createServer, type Endpoint } from '@shared/rpc';
 import { openDatabase } from './db/database';
+import { inventArrival } from './demo/arrival';
 import { createDemoBody } from './demo/body';
 import { DEFAULT_DEMO_OPTIONS, DemoSeeder, type DemoOptions } from './demo/seeder';
 import type { Fetch } from './graph/client';
@@ -49,6 +50,8 @@ const DRAFT_KINDS: readonly DraftKind[] = ['new', 'reply', 'replyAll', 'forward'
 const MAX_IDS_PER_COMMAND = 10_000;
 const DEMO_SEEDED = 'demo.seeded';
 const UI_SETTINGS = 'ui.';
+// In the demo, new mail comes this long after the user asked for news.
+export const DEMO_ARRIVAL_MS = 1500;
 
 const log = createLog('core');
 // A request that failed is written down by its name only, never with what it carried.
@@ -142,6 +145,7 @@ export function createCore(options: CoreOptions) {
   // waited when the app closed counts as sent now.
   for (const id of store.waitingToSend('demo')) store.draftSent(id);
   const demoSending = new Map<number, ReturnType<typeof setTimeout>>();
+  let demoArrival: ReturnType<typeof setTimeout> | undefined;
   // Until it is done, search finds texts stored before this start by their headers only.
   const textsIndexed = indexStoredTexts(store, () => closed).catch((error) =>
     log.error('Indexing the stored texts failed', {}, error),
@@ -411,6 +415,7 @@ export function createCore(options: CoreOptions) {
       'sync.status': () => engine?.status() ?? [],
       'sync.now': () => {
         engine?.syncNow();
+        arriveInDemo();
         return undefined;
       },
 
@@ -501,6 +506,28 @@ export function createCore(options: CoreOptions) {
     else demoSending.set(id, setTimeout(send, delay));
   }
 
+  // The demo has no provider. Asking it for news brings one new message to the inbox of its
+  // first account, a moment later as a check would.
+  function arriveInDemo(): void {
+    const account = store.listAccounts().find((entry) => entry.provider === 'demo');
+    const inbox = store
+      .listFolders()
+      .find((folder) => folder.accountId === account?.id && folder.role === 'inbox');
+    if (!account || !inbox || demoArrival) return;
+    demoArrival = setTimeout(() => {
+      demoArrival = undefined;
+      if (closed) return;
+      const owner = { name: account.displayName, address: account.email };
+      const threadId = store.insertThread(account.id);
+      const id = store.insertMessage(
+        inventArrival(account.id, inbox.id, threadId, owner, Date.now()),
+      );
+      store.addToFolderCounts(inbox.id, 1, 1);
+      announce([inbox.id], true);
+      server.emit('mail.arrived', { messages: store.newMail([id]) });
+    }, DEMO_ARRIVAL_MS);
+  }
+
   // Fills an empty database with demo data. Runs in batches, so requests are answered meanwhile.
   function seedDemoData(): Promise<void> {
     if (store.getSetting(DEMO_SEEDED) === '1') return seeding;
@@ -554,6 +581,7 @@ export function createCore(options: CoreOptions) {
           messagesChanged: (folderIds) => server.emit('messages.changed', { folderIds }),
           statusChanged: () => engine && server.emit('sync.changed', engine.status()),
           sendRefused: (ids) => ids.forEach((id) => server.emit('drafts.refused', { id })),
+          mailArrived: (messages) => server.emit('mail.arrived', { messages }),
         },
       });
       engine.refresh();
@@ -564,6 +592,7 @@ export function createCore(options: CoreOptions) {
     close(): void {
       closed = true;
       for (const timer of demoSending.values()) clearTimeout(timer);
+      clearTimeout(demoArrival);
       engine?.stop();
       db.close();
     },

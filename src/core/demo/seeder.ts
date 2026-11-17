@@ -41,6 +41,22 @@ interface FolderPlan {
 
 const MINUTE = 60_000;
 
+// An invented person at an invented company.
+export function inventPerson(random: Random): Address {
+  const first = random.pick(FIRST_NAMES);
+  const last = random.pick(LAST_NAMES);
+  const domain = random.pick(COMPANY_DOMAINS);
+  return {
+    name: `${first} ${last}`,
+    address: `${first}.${last}@${domain}`.toLowerCase(),
+  };
+}
+
+export function inventPreview(random: Random): string {
+  const count = 1 + random.int(2);
+  return Array.from({ length: count }, () => random.pick(SENTENCES)).join(' ');
+}
+
 const STANDARD_FOLDERS: FolderPlan[] = [
   { name: 'Inbox', role: 'inbox', factor: 3, favorite: true },
   { name: 'Drafts', role: 'drafts', factor: 0.03 },
@@ -171,18 +187,7 @@ export class DemoSeeder {
   }
 
   private person(): Address {
-    const first = this.random.pick(FIRST_NAMES);
-    const last = this.random.pick(LAST_NAMES);
-    const domain = this.random.pick(COMPANY_DOMAINS);
-    return {
-      name: `${first} ${last}`,
-      address: `${first}.${last}@${domain}`.toLowerCase(),
-    };
-  }
-
-  private preview(): string {
-    const count = 1 + this.random.int(2);
-    return Array.from({ length: count }, () => this.random.pick(SENTENCES)).join(' ');
+    return inventPerson(this.random);
   }
 
   private createMessage(task: Task): NewMessage {
@@ -240,7 +245,7 @@ export class DemoSeeder {
       folderId: task.folderId,
       threadId,
       subject,
-      preview: this.preview(),
+      preview: inventPreview(this.random),
       from,
       to: outgoing ? [this.person()] : [task.owner],
       cc: random.chance(0.15) ? [this.person()] : [],

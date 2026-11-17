@@ -37,6 +37,7 @@ function createSync(): AccountSync {
       messagesChanged: (ids) => events.push(`messages:${ids.join(',')}`),
       statusChanged: () => events.push('status'),
       sendRefused: (ids) => events.push(`refused:${ids.join(',')}`),
+      mailArrived: (messages) => events.push(`arrived:${messages.map((m) => m.subject).join(',')}`),
     },
   });
 }
@@ -273,7 +274,47 @@ describe('changes after the first sync', () => {
       .messages.find((message) => message.subject === 'Keep');
     expect(kept).toMatchObject({ isRead: true, isFlagged: true });
     expect(folder('Posteingang')).toMatchObject({ totalCount: 2, unreadCount: 1 });
-    expect(events).toEqual([`messages:${folder('Posteingang').id}`, 'folders']);
+    expect(events).toEqual([`messages:${folder('Posteingang').id}`, 'arrived:New', 'folders']);
+  });
+
+  it('announces new mail that comes in several pages, page by page', async () => {
+    graph.addMessage(inbox, { subject: 'Old' });
+    const sync = createSync();
+    await settle(sync);
+    // More than one page of changes holds, as after a long time offline.
+    for (let index = 0; index < 205; index++) graph.addMessage(inbox, { subject: `New ${index}` });
+    now += 31_000;
+    events = [];
+    await settle(sync);
+    const announced = events
+      .filter((event) => event.startsWith('arrived:'))
+      .map((event) => event.slice('arrived:'.length).split(','));
+    expect(announced.length).toBeGreaterThan(1);
+    expect(announced.flat().sort()).toEqual(
+      Array.from({ length: 205 }, (_, index) => `New ${index}`).sort(),
+    );
+  });
+
+  it('announces new unread mail of the inbox, newest first, but not what the first read brings', async () => {
+    // More than the first page holds, so the first read takes several pages.
+    for (let index = 0; index < 60; index++) graph.addMessage(inbox, { subject: `Old ${index}` });
+    const old = graph.addMessage(inbox, { subject: 'Unread again', isRead: true });
+    graph.addMessage(projects, { subject: 'Old elsewhere' });
+    const sync = createSync();
+    await settle(sync);
+    expect(events.filter((event) => event.startsWith('arrived'))).toEqual([]);
+
+    graph.addMessage(inbox, { subject: 'First' });
+    graph.addMessage(inbox, { subject: 'Read elsewhere', isRead: true });
+    graph.addMessage(inbox, { subject: 'Second', inferenceClassification: 'other' });
+    graph.addMessage(projects, { subject: 'Elsewhere' });
+    graph.updateMessage(inbox, old, { isRead: false });
+    now += 6 * MINUTE;
+    events = [];
+    await settle(sync);
+    // Both kinds come, Focused and Other. The UI picks.
+    expect(events.filter((event) => event.startsWith('arrived'))).toEqual(['arrived:Second,First']);
+    expect(subjects('Projects')).toContain('Elsewhere');
   });
 
   it('keeps stored fields when a change only names what changed', async () => {
@@ -351,6 +392,8 @@ describe('changes after the first sync', () => {
 
     expect(subjects('Posteingang').sort()).toEqual(['Arrives', 'Stays']);
     expect(sync.status().state).toBe('idle');
+    // Read from the start again, only what is really new is announced.
+    expect(events.filter((event) => event.startsWith('arrived'))).toEqual(['arrived:Arrives']);
   });
 });
 

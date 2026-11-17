@@ -159,6 +159,14 @@ export const UNDO_SEND_CHOICES = [0, 5, 10] as const;
 export const DEFAULT_UNDO_SEND = 5;
 export const MAX_UNDO_SEND = 10;
 
+// Which new mail the desktop announces, the setting "ui.notify". The choices of Outlook's
+// mobile app: the Focused part of the inbox, all of it, or nothing.
+export const NOTIFY_SETTING = 'notify';
+export type NotifyChoice = 'focused' | 'all' | 'off';
+export const NOTIFY_CHOICES: readonly NotifyChoice[] = ['focused', 'all', 'off'];
+// "on" or "off": a sound with each announcement.
+export const NOTIFY_SOUND_SETTING = 'notifySound';
+
 // Which part of an inbox is shown: its Focused or its Other tab. Other folders use 'all'.
 export type MessageFilter = 'all' | 'focused' | 'other';
 
@@ -341,6 +349,9 @@ export type CoreEvents = {
   'sync.changed': AccountSyncStatus[];
   // The provider refused to send a message. It is a draft again, with the reason.
   'drafts.refused': { id: number };
+  // New unread mail in an inbox, newest first. Not sent for what the first sync of a folder
+  // brings in. The UI decides whether to announce it.
+  'mail.arrived': { messages: MessageSummary[] };
 };
 
 export type CoreEvent = {
@@ -421,6 +432,24 @@ export interface AttachmentsBridge {
   save(attachmentId: number): Promise<AttachmentResult>;
 }
 
+// What a click on a notice opens: a message, or the inbox of an account.
+export type NoticeTarget = { messageId: number } | { accountId: number };
+
+export interface DesktopNotice {
+  title: string;
+  body: string;
+  target: NoticeTarget;
+}
+
+// Notices on the desktop, shown by the main process.
+export interface NotificationsBridge {
+  // Shows the notices in this order, so the last ends up on top. Quiet: the desktop is set not
+  // to disturb, so the app plays no sound either.
+  show(notices: DesktopNotice[]): Promise<{ quiet: boolean }>;
+  // A click on a notice. The window has come to the front by then.
+  onOpen(listener: (target: NoticeTarget) => void): () => void;
+}
+
 // Where in the window the web view of an account is shown, in CSS pixels.
 export interface ViewBounds {
   x: number;
@@ -493,6 +522,7 @@ export interface OutloBridge {
   accounts: AccountsBridge;
   attachments: AttachmentsBridge;
   web: WebBridge;
+  notifications: NotificationsBridge;
   session: SessionBridge;
   logs: LogsBridge;
 }
@@ -524,6 +554,11 @@ export const WEB_MODULE = 'web:module';
 export const SESSION_GET_INFO = 'session:get-info';
 export const SESSION_SET_DEMO = 'session:set-demo';
 export const LOGS_OPEN_FOLDER = 'logs:open-folder';
+export const NOTIFY_SHOW = 'notify:show';
+export const NOTIFY_OPEN = 'notify:open';
+// Limits of a notice, longer text is cut.
+export const MAX_NOTICE_TITLE = 200;
+export const MAX_NOTICE_BODY = 1000;
 
 export const CORE_PORT_REQUEST = 'core-port-request';
 export const CORE_PORT = 'core-port';

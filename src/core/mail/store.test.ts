@@ -1244,6 +1244,42 @@ describe('listSettings', () => {
   });
 });
 
+describe('new mail', () => {
+  it('picks the unread messages of an inbox, newest first', () => {
+    const older = add({ subject: 'Older', receivedAt: 100 });
+    const newer = add({ subject: 'Newer', receivedAt: 200, isFocused: false });
+    const read = add({ subject: 'Read', isRead: true });
+    const draft = add({ subject: 'Draft', isDraft: true });
+    const archived = add({ subject: 'Archived', folderId: archive });
+    add({ subject: 'Not asked for' });
+    const picked = store.newMail([older, read, draft, archived, newer]);
+    expect(picked.map((entry) => [entry.subject, entry.isFocused])).toEqual([
+      ['Newer', false],
+      ['Older', true],
+    ]);
+    expect(picked[0]).toMatchObject({ id: newer, from: { name: 'Anna Berg' } });
+    expect(store.newMail([])).toEqual([]);
+  });
+
+  it('tells which messages of a page were not here before', () => {
+    const round = store.startFolderRound(inbox);
+    const remote = (remoteId: string) => ({ remoteId, fields: { subject: remoteId } });
+    const first = store.saveRemoteMessages(accountId, inbox, round, [remote('a')], []);
+    expect(first.insertedIds).toHaveLength(1);
+    const second = store.saveRemoteMessages(
+      accountId,
+      inbox,
+      round,
+      [remote('a'), remote('b')],
+      [],
+    );
+    expect(second.changedFolderIds).toEqual([inbox]);
+    expect(second.insertedIds).toHaveLength(1);
+    expect(second.insertedIds[0]).not.toBe(first.insertedIds[0]);
+    expect(store.getMessage(second.insertedIds[0]!)?.subject).toBe('b');
+  });
+});
+
 describe('waiting to send', () => {
   it('lists the messages that wait to be sent, by the provider of their account', () => {
     const other = store.insertAccount('graph', 'b@x.example', 'B', 1);

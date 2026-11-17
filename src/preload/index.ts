@@ -9,6 +9,8 @@ import {
   ATTACHMENTS_SAVE,
   CORE_PORT_REQUEST,
   LOGS_OPEN_FOLDER,
+  NOTIFY_OPEN,
+  NOTIFY_SHOW,
   SESSION_GET_INFO,
   SESSION_SET_DEMO,
   WEB_HIDE,
@@ -23,6 +25,7 @@ import {
   WINDOW_SET_TITLE_BAR,
   type CoreEvents,
   type CoreRequests,
+  type NoticeTarget,
   type OutloBridge,
   type WebModule,
 } from '@shared/api';
@@ -78,6 +81,14 @@ const bridge: OutloBridge = {
         listener(accountId, module);
       ipcRenderer.on(WEB_MODULE, handler);
       return () => void ipcRenderer.removeListener(WEB_MODULE, handler);
+    },
+  },
+  notifications: {
+    show: (notices) => ipcRenderer.invoke(NOTIFY_SHOW, notices),
+    onOpen: (listener) => {
+      const handler = (_event: unknown, target: NoticeTarget) => listener(target);
+      ipcRenderer.on(NOTIFY_OPEN, handler);
+      return () => void ipcRenderer.removeListener(NOTIFY_OPEN, handler);
     },
   },
   session: {

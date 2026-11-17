@@ -12,7 +12,7 @@ import type {
 } from '@shared/api';
 import { createEndpointPair } from '@shared/memory-endpoint';
 import { createClient, createServer } from '@shared/rpc';
-import { createCore } from './core';
+import { createCore, DEMO_ARRIVAL_MS } from './core';
 import type { GraphMessage } from './graph/mapping';
 import { FakeGraph } from './sync/fake-graph';
 
@@ -245,6 +245,46 @@ describe('core', () => {
       reason: 'gone',
     });
     expect(await client.request('drafts.unsend', { id })).toBe(false);
+  });
+
+  it('brings one new message to the first inbox of the demo when asked for news', async () => {
+    const { client, events, inbox } = await startSeeded();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await client.request('sync.now', undefined);
+      await client.request('sync.now', undefined);
+      await vi.advanceTimersByTimeAsync(DEMO_ARRIVAL_MS - 1);
+      expect(events.some((event) => event.type === 'mail.arrived')).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+    } finally {
+      vi.useRealTimers();
+    }
+    const arrived = events.flatMap((event) =>
+      event.type === 'mail.arrived' ? event.payload.messages : [],
+    );
+    expect(arrived).toHaveLength(1);
+    const [message] = arrived;
+    expect(message).toMatchObject({
+      accountId: inbox.accountId,
+      folderId: inbox.id,
+      isRead: false,
+      isFocused: true,
+    });
+    const folders = await client.request('folders.list', undefined);
+    expect(folders.find((entry) => entry.id === inbox.id)).toMatchObject({
+      totalCount: inbox.totalCount + 1,
+      unreadCount: inbox.unreadCount + 1,
+    });
+    const page = await client.request('messages.list', {
+      folderId: inbox.id,
+      filter: 'focused',
+      offset: 0,
+      limit: 1,
+    });
+    expect(page.messages[0]!.id).toBe(message!.id);
+    // Its text is made up when it is opened, as with all mail of the demo.
+    const opened = await client.request('messages.get', { id: message!.id });
+    expect(opened?.body?.content).toContain('<p>');
   });
 
   it('sends in the demo once the time to undo set by the user is up, also after a restart', async () => {
@@ -700,6 +740,21 @@ describe('mail sync', () => {
       { accountId: id, state: 'idle', message: null },
     ]);
     expect(JSON.stringify(events)).not.toContain('secret-token');
+  });
+
+  it('tells the UI about new mail, but not about the mail of the first sync', async () => {
+    const { graph, inbox, client, host, events, waitFor } = await startWithGraph();
+    await host.request('accounts.add', account);
+    await waitFor('idle');
+    expect(events.some((event) => event.type === 'mail.arrived')).toBe(false);
+
+    graph.addMessage(inbox, { subject: 'Just now' });
+    await client.request('sync.now', undefined);
+    const arrived = () => events.find((event) => event.type === 'mail.arrived');
+    for (let tries = 0; tries < 200 && !arrived(); tries++) await settle();
+    expect(arrived()?.payload).toMatchObject({
+      messages: [{ subject: 'Just now', isRead: false }],
+    });
   });
 
   it('waits the time to undo before it sends, and tells the UI when the provider refuses', async () => {

@@ -2200,14 +2200,15 @@ export class MailStore {
     return Number(result.changes);
   }
 
-  // Stores one page of a folder's headers. Returns the folders whose content changed.
+  // Stores one page of a folder's headers. Returns the folders whose content changed, and the
+  // messages that were not here before.
   saveRemoteMessages(
     accountId: number,
     folderId: number,
     round: number,
     messages: RemoteMessage[],
     removedIds: string[],
-  ): number[] {
+  ): { changedFolderIds: number[]; insertedIds: number[] } {
     const find = this.sql(
       'SELECT id, folder_id, preview, is_draft FROM messages WHERE account_id = ? AND remote_id = ?',
     );
@@ -2249,6 +2250,7 @@ export class MailStore {
 
     return this.transaction(() => {
       const changed = new Set<number>();
+      const inserted: number[] = [];
       const waiting = this.waitingChanges(accountId);
       const pending = this.pendingDrafts(accountId);
       for (const { remoteId, fields: reported } of messages) {
@@ -2304,7 +2306,7 @@ export class MailStore {
           if (fields.isDraft === false) sentElsewhere.run(existing.id as number);
           changed.add(existing.folder_id as number);
         } else {
-          insert.run(
+          const result = insert.run(
             accountId,
             folderId,
             threadId,
@@ -2325,6 +2327,7 @@ export class MailStore {
             flag(fields.isDraft) ?? 0,
             round,
           );
+          inserted.push(Number(result.lastInsertRowid));
         }
         changed.add(folderId);
       }
@@ -2333,8 +2336,21 @@ export class MailStore {
         if (pending.has(remoteId)) continue;
         if (remove.get(accountId, remoteId, folderId)) changed.add(folderId);
       }
-      return [...changed];
+      return { changedFolderIds: [...changed], insertedIds: inserted };
     });
+  }
+
+  // Of these messages, the unread ones in an inbox, newest first: the mail to announce.
+  newMail(ids: number[]): MessageSummary[] {
+    if (ids.length === 0) return [];
+    return this.sql(
+      `SELECT ${SUMMARY_COLUMNS} FROM messages m JOIN folders f ON f.id = m.folder_id
+       WHERE m.id IN (SELECT value FROM json_each(?)) AND f.role = 'inbox'
+         AND m.is_read = 0 AND m.is_draft = 0
+       ORDER BY m.received_at DESC, m.id DESC`,
+    )
+      .all(JSON.stringify(ids))
+      .map(toSummary);
   }
 
   saveBody(messageId: number, body: MessageBody, attachments: NewAttachment[]): void {

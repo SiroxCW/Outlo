@@ -17,9 +17,15 @@ import {
   ChatMultipleRegular,
   DocumentTextRegular,
   SettingsRegular,
+  Speaker2Regular,
   WindowRegular,
 } from '@fluentui/react-icons';
-import { UNDO_SEND_CHOICES, type TitleBarStyle } from '@shared/api';
+import {
+  NOTIFY_CHOICES,
+  UNDO_SEND_CHOICES,
+  type NotifyChoice,
+  type TitleBarStyle,
+} from '@shared/api';
 import { t, type TextKey } from '../i18n';
 import { THEME_CHOICES, THEME_LABELS, type ThemeChoice } from '../theme';
 
@@ -35,6 +41,11 @@ interface SettingsMenuProps {
   // Seconds a sent message waits, so it can be taken back.
   undoSend: number;
   onUndoSend(seconds: number): void;
+  // Which new mail the desktop announces, and whether with a sound.
+  notify: NotifyChoice;
+  onNotify(choice: NotifyChoice): void;
+  notifySound: boolean;
+  onNotifySound(on: boolean): void;
   // The menu opens over the place of a web account, which has to step aside meanwhile.
   onOpenChange(open: boolean): void;
 }
@@ -45,12 +56,20 @@ const UNDO_LABELS: Record<(typeof UNDO_SEND_CHOICES)[number], TextKey> = {
   10: 'settings.undo10',
 };
 
+const NOTIFY_LABELS: Record<NotifyChoice, TextKey> = {
+  focused: 'settings.notifyFocused',
+  all: 'settings.notifyAll',
+  off: 'settings.notifyOff',
+};
+
 // The settings of the View tab, also reachable while an account in web mode hides the ribbon,
-// and how long a sent message can be taken back.
+// how long a sent message can be taken back, and the notifications of new mail.
 export function SettingsMenu(props: SettingsMenuProps) {
   const checked = {
     theme: [props.theme],
     undo: [String(props.undoSend)],
+    notify: [props.notify],
+    sound: props.notifySound ? ['on'] : [],
     window: props.titleBar === 'native' ? ['native'] : [],
     session: props.demo ? ['demo'] : [],
     list: props.conversations ? ['conversations'] : [],
@@ -65,6 +84,8 @@ export function SettingsMenu(props: SettingsMenuProps) {
         if (name === 'session') props.onDemo(on);
         if (name === 'list') props.onConversations(on);
         if (name === 'undo') props.onUndoSend(Number(checkedItems[0]));
+        if (name === 'notify') props.onNotify(checkedItems[0] as NotifyChoice);
+        if (name === 'sound') props.onNotifySound(on);
       }}
       onOpenChange={(_event, data) => props.onOpenChange(data.open)}
       positioning={{ position: 'below', align: 'end' }}
@@ -93,6 +114,23 @@ export function SettingsMenu(props: SettingsMenuProps) {
                 {t(UNDO_LABELS[seconds])}
               </MenuItemRadio>
             ))}
+          </MenuGroup>
+          <MenuDivider />
+          <MenuGroup>
+            <MenuGroupHeader>{t('settings.notify')}</MenuGroupHeader>
+            {NOTIFY_CHOICES.map((choice) => (
+              <MenuItemRadio key={choice} name="notify" value={choice}>
+                {t(NOTIFY_LABELS[choice])}
+              </MenuItemRadio>
+            ))}
+            <MenuItemCheckbox
+              name="sound"
+              value="on"
+              icon={<Speaker2Regular />}
+              disabled={props.notify === 'off'}
+            >
+              {t('settings.notifySound')}
+            </MenuItemCheckbox>
           </MenuGroup>
           <MenuDivider />
           <MenuItemCheckbox name="list" value="conversations" icon={<ChatMultipleRegular />}>

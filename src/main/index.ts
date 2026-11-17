@@ -7,6 +7,7 @@ import { startCore } from './core-process';
 import { startLogging, watchContents } from './logging';
 import { installMenu } from './menu';
 import { getMicrosoftToken } from './microsoft/sign-in';
+import { handleNotificationRequests } from './notifications';
 import { hardenSession, hardenWebContents } from './security';
 import {
   guardWebAccountContents,
@@ -64,6 +65,7 @@ void app.whenReady().then(() => {
   handleWindowRequests();
   handleAccountRequests();
   handleAttachmentRequests();
+  handleNotificationRequests();
   handleWebAccountRequests();
   createMainWindow();
 });

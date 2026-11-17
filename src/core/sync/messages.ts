@@ -6,6 +6,7 @@ import {
   type GraphPage,
   type RemoteMessage,
 } from '../graph/mapping';
+import type { MessageSummary } from '@shared/api';
 import type { MailStore, SyncFolder } from '../mail/store';
 
 // The first page is small, so the newest mail is on screen quickly.
@@ -26,6 +27,8 @@ export interface PageResult {
   changedFolderIds: number[];
   // More pages are waiting for this folder.
   more: boolean;
+  // New unread mail in an inbox. What the first read of a folder brings in is not new.
+  arrived: MessageSummary[];
 }
 
 // Fetches and stores the next page of a folder's headers, newest first. Where it continues is
@@ -52,7 +55,7 @@ export async function syncMessagePage(
     if (fromStart || !isSyncStateLost(error)) throw error;
     // Read the folder from the start again. What is gone by then is removed at the end.
     store.setFolderSync(folder.id, null, 1);
-    return { changedFolderIds: [], more: true };
+    return { changedFolderIds: [], more: true, arrived: [] };
   }
 
   const messages: RemoteMessage[] = [];
@@ -61,19 +64,22 @@ export async function syncMessagePage(
     if (item['@removed']) removedIds.push(item.id);
     else messages.push(toRemoteMessage(item));
   }
-  const changed = new Set(
-    store.saveRemoteMessages(accountId, folder.id, round, messages, removedIds),
-  );
+  const saved = store.saveRemoteMessages(accountId, folder.id, round, messages, removedIds);
+  const changed = new Set(saved.changedFolderIds);
+  // Round 1 from the start is the first read of the folder ever. A later read from the start,
+  // after the server forgot where the sync was, only inserts what is really new.
+  const firstRead = pending === 1 && round === 1;
+  const arrived = folder.role === 'inbox' && !firstRead ? store.newMail(saved.insertedIds) : [];
 
   const next = page['@odata.nextLink'];
   const done = page['@odata.deltaLink'];
   if (next) {
     store.setFolderSync(folder.id, next, pending || 2);
-    return { changedFolderIds: [...changed], more: true };
+    return { changedFolderIds: [...changed], more: true, arrived };
   }
   if (!done) throw new GraphError(0, 'NoLink', 'The answer does not say where the sync continues');
 
   if (pending === 1 && store.finishFolderRound(folder.id, round) > 0) changed.add(folder.id);
   store.setFolderSync(folder.id, done, 0);
-  return { changedFolderIds: [...changed], more: false };
+  return { changedFolderIds: [...changed], more: false, arrived };
 }
