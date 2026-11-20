@@ -5,6 +5,7 @@ import {
   MAX_ATTACHMENT_SIZE,
   MAX_DRAFT_TEXT,
   MAX_FILES_AT_ONCE,
+  MAX_IDS_PER_COMMAND,
   MAX_IMAGE_URLS,
   MAX_PAGE_SIZE,
   MAX_PICTURE_SIZE,
@@ -47,7 +48,6 @@ const LIST_FILTERS: readonly ListFilter[] = ['all', 'unread', 'flagged', 'toMe',
 const SORT_FIELDS: readonly SortField[] = ['date', 'from', 'subject', 'importance', 'flag'];
 const MOVE_ROLES: readonly MoveRole[] = ['inbox', 'deleted', 'archive', 'junk'];
 const DRAFT_KINDS: readonly DraftKind[] = ['new', 'reply', 'replyAll', 'forward'];
-const MAX_IDS_PER_COMMAND = 10_000;
 const DEMO_SEEDED = 'demo.seeded';
 const UI_SETTINGS = 'ui.';
 // In the demo, new mail comes this long after the user asked for news.
@@ -203,6 +203,14 @@ export function createCore(options: CoreOptions) {
         return store.getConversation(
           check.id(input.messageId, 'messageId'),
           check.id(input.folderId, 'folderId'),
+        );
+      },
+
+      'messages.ofConversations': (params) => {
+        const input = check.record(params, 'params');
+        return store.conversationsOf(
+          check.idList(input.ids, 'ids', MAX_IDS_PER_COMMAND),
+          check.boolean(input.beyondFolder, 'beyondFolder'),
         );
       },
 

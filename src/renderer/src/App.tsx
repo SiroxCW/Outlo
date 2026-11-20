@@ -7,7 +7,7 @@ import {
   MessageBarBody,
   tokens,
 } from '@fluentui/react-components';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_UNDO_SEND,
   NOTIFY_CHOICES,
@@ -18,8 +18,8 @@ import {
   type CoreRequests,
   type FolderRole,
   type ListFilter,
-  type Message,
   type MessageFilter,
+  type MessageSummary,
   type MoveRole,
   type NoticeTarget,
   type NotifyChoice,
@@ -43,10 +43,27 @@ import { FolderPane } from './mail/FolderPane';
 import { useActiveCompose } from './mail/composeActions';
 import type { SentMessage } from './mail/Compose';
 import { ConversationPane } from './mail/ConversationPane';
+import type { MailActions } from './mail/mailActions';
 import { MessageList, type ListCommands } from './mail/MessageList';
+import { MessageMenu } from './mail/MessageMenu';
+import type { QuickAction } from './mail/MessageRow';
 import { useNewMailNotices } from './mail/NewMailNotices';
+import {
+  canMoveInto,
+  canMoveRows,
+  FLAG_REACH,
+  idsOf,
+  inParts,
+  junkOf,
+  marksOf,
+  READ_REACH,
+  shared,
+  type PickedRow,
+  type Reach,
+  type Target,
+} from './mail/picking';
 import { formatSort, parseSort } from './mail/sorting';
-import { ReadingPane } from './mail/ReadingPane';
+import { PickedPlaceholder, ReadingPane } from './mail/ReadingPane';
 import { SearchResults } from './mail/SearchResults';
 import { useSendNotices } from './mail/SendNotices';
 import { AppBar } from './shell/AppBar';
@@ -111,7 +128,18 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
   const [inboxFilter, setInboxFilter] = useState<MessageFilter>('focused');
   const [show, setShow] = useState<ListFilter>('all');
   // The open message. Child: picked below its conversation, where it stands for itself only.
-  const [selection, setSelection] = useState<{ id: number; child: boolean }>();
+  const [selection, setOpenSelection] = useState<{ id: number; child: boolean }>();
+  // Two or more rows picked with Ctrl or Shift, in the list they were picked in. No message is
+  // open then. The one open before stays in a filtered list, as it did while open.
+  const [picked, setPicked] = useState<{
+    rows: PickedRow[];
+    keepId: number | undefined;
+    source: unknown;
+  }>();
+  const setSelection = useCallback((next: { id: number; child: boolean } | undefined) => {
+    setPicked(undefined);
+    setOpenSelection(next);
+  }, []);
   const selectedId = selection?.id;
   const [search, setSearch] = useState('');
   const [foldersVisible, setFoldersVisible] = useState(true);
@@ -168,7 +196,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
     inboxIds,
     filter,
     view,
-    selectedId,
+    selectedId ?? picked?.keepId,
   );
 
   const opened = useMessage(selectedId);
@@ -196,15 +224,39 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
             ?.id
         : undefined));
 
-  // What an action is for. In conversation view the row of a conversation stands for all its
-  // messages in the folder, as in Outlook.
-  const targets = async (): Promise<number[]> => {
+  // The messages of the open conversation in the list, so a picked one shows as it is now.
+  const [openChildren, setOpenChildren] = useState<MessageSummary[]>([]);
+  // The rows picked in this list, as it shows them now.
+  const activePicked = picked && picked.source === source && !searching ? picked : undefined;
+  const pickedRows = activePicked?.rows.map((row) => {
+    const entry = row.child
+      ? openChildren.find((child) => child.id === row.entry.id)
+      : source?.peek(row.entry.id)?.entry;
+    return entry ? { ...row, entry } : row;
+  });
+  // Picks rows of the list: one opens, two or more stay picked, none closes what is open.
+  const pick = (rows: PickedRow[]) => {
+    if (rows.length < 2) {
+      setSelection(rows[0] && { id: rows[0].entry.id, child: rows[0].child });
+      return;
+    }
+    setPicked({ rows, keepId: selectedId ?? activePicked?.keepId, source });
+    setOpenSelection(undefined);
+  };
+
+  const expand = (ids: number[], beyondFolder: boolean) =>
+    window.outlo.request('messages.ofConversations', { ids, beyondFolder });
+  // In conversation view the open message stands for its conversation, as in Outlook, unless it
+  // was picked below its conversation or is not in the list, like a draft just written.
+  const openTargets = async (reach: Reach): Promise<number[]> => {
     if (!message) return [];
     if (
+      reach === 'own' ||
       !conversations ||
       selection?.child ||
       searching ||
       listFolderId === undefined ||
+      message.folderId !== listFolderId ||
       message.threadId === null
     ) {
       return [message.id];
@@ -212,30 +264,71 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
     const all = await window.outlo
       .request('conversations.get', { messageId: message.id, folderId: listFolderId })
       .catch(() => []);
-    const ids = all.filter((entry) => entry.folderId === listFolderId).map((entry) => entry.id);
+    const ids = all
+      .filter((entry) => reach === 'conversation' || entry.folderId === listFolderId)
+      .map((entry) => entry.id);
     return ids.includes(message.id) ? ids : [message.id];
   };
-
-  // Moves what the action is for. Then the next row of the list opens, as in Outlook.
-  const moveAway = async (to: { folderId: number } | { role: MoveRole }) => {
-    if (!message) return;
-    const ids = await targets();
-    if (!searching && source) {
-      const offset =
-        source.offsetOf(message.id, true) ??
-        (message.threadId === null ? undefined : source.offsetOfThread(message.threadId, true));
-      // Asking the list for a row loads its page, so only rows that exist are asked for.
-      const next = [0, 1, -1]
-        .map((step) => (offset === undefined ? -1 : offset + step))
-        .filter((entry) => entry >= 0 && entry < (state?.total ?? 0))
-        .map((entry) => source.get(entry))
-        .find((entry) => entry && !ids.includes(entry.id));
-      setSelection(next && { id: next.id, child: false });
-    }
-    if ('folderId' in to)
-      await window.outlo.request('messages.move', { ids, folderId: to.folderId });
-    else await window.outlo.request('messages.moveToRole', { ids, role: to.role });
+  const rowsOf = (target: Target) => (target === 'selection' ? pickedRows : target);
+  // The messages an action is for.
+  const targetIds = (target: Target, reach: Reach) => {
+    const rows = rowsOf(target);
+    return rows ? idsOf(rows, reach, expand) : openTargets(reach);
   };
+  const inEach = (ids: number[], send: (part: number[]) => Promise<unknown>) =>
+    Promise.all(inParts(ids).map(send));
+  const setReadOf = async (target: Target, isRead: boolean) => {
+    const ids = await targetIds(target, READ_REACH[isRead ? 'read' : 'unread']);
+    await inEach(ids, (part) => window.outlo.request('messages.setRead', { ids: part, isRead }));
+  };
+  const setFlaggedOf = async (target: Target, isFlagged: boolean) => {
+    const ids = await targetIds(target, FLAG_REACH[isFlagged ? 'flag' : 'unflag']);
+    await inEach(ids, (part) =>
+      window.outlo.request('messages.setFlagged', { ids: part, isFlagged }),
+    );
+  };
+
+  // After a move, picked rows that stay keep so. When the open message or all picked rows go,
+  // the row below opens, or else the one above, as in Outlook.
+  const openNext = (target: Target, ids: number[]) => {
+    const gone = new Set(ids);
+    if (pickedRows && target !== 'selection') {
+      const left = pickedRows.filter((row) => !gone.has(row.entry.id));
+      if (left.length < pickedRows.length) pick(left);
+      return;
+    }
+    if (searching || !source) return;
+    if (!pickedRows && (selectedId === undefined || !gone.has(selectedId))) return;
+    const offsets = (pickedRows ?? (message ? [{ entry: message, child: false }] : []))
+      .map(
+        ({ entry }) =>
+          source.peek(entry.id)?.offset ??
+          (entry.threadId === null ? undefined : source.offsetOfThread(entry.threadId, true)),
+      )
+      .filter((offset) => offset !== undefined);
+    const first = Math.min(...offsets);
+    const last = Math.max(...offsets);
+    const around = offsets.length === 1 ? [first, first + 1, first - 1] : [last + 1, first - 1];
+    // Asking the list for a row loads its page, so only rows that exist are asked for.
+    const next = around
+      .filter((offset) => offset >= 0 && offset < (state?.total ?? 0))
+      .map((offset) => source.get(offset))
+      .find((entry) => entry && !gone.has(entry.id));
+    setSelection(next && { id: next.id, child: false });
+  };
+
+  // Moves what the action is for.
+  const moveAway = async (target: Target, to: { folderId: number } | { role: MoveRole }) => {
+    const ids = await targetIds(target, 'folder');
+    if (ids.length === 0) return;
+    openNext(target, ids);
+    await inEach(ids, (part) =>
+      'folderId' in to
+        ? window.outlo.request('messages.move', { ids: part, folderId: to.folderId })
+        : window.outlo.request('messages.moveToRole', { ids: part, role: to.role }),
+    );
+  };
+  const accounts = mailboxes?.accounts ?? [];
   const accountFolders = folders.filter((entry) => entry.accountId === message?.accountId);
   const roleOfMessage = folders.find((entry) => entry.id === message?.folderId)?.role;
   // A folder with that role exists for the message, and it is not in there already.
@@ -256,10 +349,61 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
     if (id !== null) setSelection({ id, child: false });
   };
   const respond = (kind: ResponseKind, messageId: number) => void startDraft({ kind, messageId });
-  const setRead = (open: Message, isRead: boolean) =>
-    window.outlo.request('messages.setRead', { ids: [open.id], isRead });
-  const setFlagged = (open: Message, isFlagged: boolean) =>
-    window.outlo.request('messages.setFlagged', { ids: [open.id], isFlagged });
+
+  // What can be done with the open message, for the ribbon and the keys. Deleting in Deleted
+  // Items would delete for good, which is not offered yet.
+  const moveChosen = (to: { folderId: number } | { role: MoveRole }) => () =>
+    void moveAway('selection', to);
+  const openActions: MailActions = {
+    respond: message && !message.isDraft ? (kind) => respond(kind, message.id) : undefined,
+    delete: canMoveTo('deleted') ? moveChosen({ role: 'deleted' }) : undefined,
+    archive: canMoveTo('archive') ? moveChosen({ role: 'archive' }) : undefined,
+    junk:
+      roleOfMessage === 'junk'
+        ? canMoveTo('inbox') && { notJunk: true, onClick: moveChosen({ role: 'inbox' }) }
+        : canMoveTo('junk') && { notJunk: false, onClick: moveChosen({ role: 'junk' }) },
+    folders: message ? accountFolders : [],
+    accepts: (target) =>
+      message != null && canMoveInto([{ entry: message, child: true }], target, folders, accounts),
+    move: (folderId) => void moveAway('selection', { folderId }),
+    marks: message ? { isRead: message.isRead, isFlagged: message.isFlagged } : undefined,
+    setRead: (isRead) => void setReadOf('selection', isRead),
+    setFlagged: (isFlagged) => void setFlaggedOf('selection', isFlagged),
+  };
+  // What can be done with rows: the picked ones, or the one of a menu.
+  const rowActions = (target: Target, rows: readonly PickedRow[]): MailActions => {
+    const accountId = shared(rows, (row) => row.entry.accountId);
+    const single = rows.length === 1 ? rows[0]!.entry : undefined;
+    const junk = junkOf(rows, folders);
+    const moveTo = (role: MoveRole) => () => void moveAway(target, { role });
+    return {
+      respond: single && !single.isDraft ? (kind) => respond(kind, single.id) : undefined,
+      delete: canMoveRows(rows, folders, 'deleted') ? moveTo('deleted') : undefined,
+      archive: canMoveRows(rows, folders, 'archive') ? moveTo('archive') : undefined,
+      junk: junk && { notJunk: junk.notJunk, onClick: moveTo(junk.notJunk ? 'inbox' : 'junk') },
+      folders:
+        accountId === undefined ? [] : folders.filter((entry) => entry.accountId === accountId),
+      accepts: (target) => canMoveInto(rows, target, folders, accounts),
+      move: (folderId) => void moveAway(target, { folderId }),
+      marks: rows.length > 0 ? marksOf(rows) : undefined,
+      setRead: (isRead) => void setReadOf(target, isRead),
+      setFlagged: (isFlagged) => void setFlaggedOf(target, isFlagged),
+    };
+  };
+  const actionsFor = (target: Target) => {
+    const rows = rowsOf(target);
+    return rows ? rowActions(target, rows) : openActions;
+  };
+  const chosen = actionsFor('selection');
+  // The buttons of a row act on that row only.
+  const quick = (row: PickedRow, action: QuickAction) => {
+    if (action === 'delete') void moveAway([row], { role: 'deleted' });
+    else if (action === 'read' || action === 'unread') void setReadOf([row], action === 'read');
+    else void setFlaggedOf([row], action === 'flag');
+  };
+  const [menu, setMenu] = useState<{ target: Target; at: { x: number; y: number } }>();
+  const [dragged, setDragged] = useState<Target>();
+  const draggedRows = dragged && rowsOf(dragged);
   // A message taken back, or refused by the provider, opens as a draft again.
   const notices = useSendNotices((id) => setSelection({ id, child: false }), selectedId);
   const undoSend = Number(settings.get(UNDO_SEND_SETTING, String(DEFAULT_UNDO_SEND)));
@@ -292,7 +436,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
       setSelection(opened ? { id: opened.id, child: false } : undefined);
     };
     return window.outlo.notifications.onOpen((target) => void open(target).catch(() => {}));
-  }, []);
+  }, [setSelection]);
   const ownAddresses = useMemo(
     () =>
       allInboxes && !searching
@@ -332,23 +476,22 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
     canWrite && writingAccountId !== undefined
       ? () => void startDraft({ kind: 'new', accountId: writingAccountId })
       : undefined;
-  // What acts on the open message, in the mail of this app and not of a web account.
-  const onMessage = (action: (open: Message) => void) => () => {
-    if (message && !webAccount) action(message);
+  // What acts on the open message or the picked rows, in the mail of this app and not of a web
+  // account.
+  const onChosen = (action: () => void) => () => {
+    if ((message || pickedRows) && !webAccount) action();
   };
-  const answer = (kind: ResponseKind) =>
-    onMessage((open) => !open.isDraft && respond(kind, open.id));
   useShortcuts({
     newMail: () => newMail?.(),
-    reply: answer('reply'),
-    replyAll: answer('replyAll'),
-    forward: answer('forward'),
-    delete: onMessage(() => canMoveTo('deleted') && void moveAway({ role: 'deleted' })),
-    archive: onMessage(() => canMoveTo('archive') && void moveAway({ role: 'archive' })),
-    read: onMessage((open) => void setRead(open, true)),
-    unread: onMessage((open) => void setRead(open, false)),
-    flag: onMessage((open) => void setFlagged(open, !open.isFlagged)),
-    move: onMessage(() => setMoveOpen(true)),
+    reply: onChosen(() => chosen.respond?.('reply')),
+    replyAll: onChosen(() => chosen.respond?.('replyAll')),
+    forward: onChosen(() => chosen.respond?.('forward')),
+    delete: onChosen(() => chosen.delete?.()),
+    archive: onChosen(() => chosen.archive?.()),
+    read: onChosen(() => chosen.setRead(true)),
+    unread: onChosen(() => chosen.setRead(false)),
+    flag: onChosen(() => chosen.marks && chosen.setFlagged(!chosen.marks.isFlagged)),
+    move: onChosen(() => setMoveOpen(true)),
     next: () => !webAccount && !searching && list.current?.step(1),
     previous: () => !webAccount && !searching && list.current?.step(-1),
   });
@@ -409,36 +552,11 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
             {/* Outlook on the web brings its own ribbon, and this one would do nothing for it. */}
             {!webAccount && (
               <Ribbon
-                message={message}
+                actions={chosen}
                 theme={themeChoice}
                 titleBar={titleBar}
                 onToggleFolders={() => setFoldersVisible((visible) => !visible)}
                 onNewMail={newMail}
-                onRespond={
-                  message && !message.isDraft ? (kind) => respond(kind, message.id) : undefined
-                }
-                onSetRead={(isRead) => message && void setRead(message, isRead)}
-                onSetFlagged={(isFlagged) => message && void setFlagged(message, isFlagged)}
-                // Deleting in Deleted Items would delete for good, which is not offered yet.
-                onDelete={
-                  canMoveTo('deleted') ? () => void moveAway({ role: 'deleted' }) : undefined
-                }
-                onArchive={
-                  canMoveTo('archive') ? () => void moveAway({ role: 'archive' }) : undefined
-                }
-                junk={
-                  roleOfMessage === 'junk'
-                    ? canMoveTo('inbox') && {
-                        notJunk: true,
-                        onClick: () => void moveAway({ role: 'inbox' }),
-                      }
-                    : canMoveTo('junk') && {
-                        notJunk: false,
-                        onClick: () => void moveAway({ role: 'junk' }),
-                      }
-                }
-                folders={message ? accountFolders : []}
-                onMove={(folderId) => void moveAway({ folderId })}
                 onTheme={(choice) => settings.set('theme', choice)}
                 onTitleBar={(style) => void window.outlo.window.setTitleBarStyle(style)}
                 demo={session.demo}
@@ -488,6 +606,18 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
                         onFullSignIn={setAddingAccount}
                         onSelect={selectList}
                         onSelectAllInboxes={() => selectList('inboxes')}
+                        drop={
+                          draggedRows && draggedRows.length > 0 && dragged
+                            ? {
+                                accepts: (target) =>
+                                  canMoveInto(draggedRows, target, folders, accounts),
+                                onDrop: (target) => {
+                                  setDragged(undefined);
+                                  void moveAway(dragged, { folderId: target.id });
+                                },
+                              }
+                            : undefined
+                        }
                       />
                     </div>
                     <Splitter
@@ -539,11 +669,13 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
                           onFilter={setInboxFilter}
                           onView={changeView}
                           onSelect={(selected, child) => setSelection({ id: selected.id, child })}
-                          onDelete={
-                            canMoveTo('deleted')
-                              ? () => void moveAway({ role: 'deleted' })
-                              : undefined
-                          }
+                          picked={pickedRows}
+                          onPick={pick}
+                          onChildren={setOpenChildren}
+                          onMenu={(target, at) => setMenu({ target, at })}
+                          onDrag={setDragged}
+                          onQuick={quick}
+                          onDelete={chosen.delete}
                         />
                       )}
                     </div>
@@ -555,7 +687,12 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
                       onCommit={(width) => settings.set('listWidth', String(width))}
                     />
                     <div className={styles.reading}>
-                      {conversations ? (
+                      {pickedRows ? (
+                        <PickedPlaceholder
+                          count={pickedRows.length}
+                          onClear={() => setSelection(undefined)}
+                        />
+                      ) : conversations ? (
                         <ConversationPane
                           selected={{ ...opened, message }}
                           dark={dark}
@@ -591,11 +728,22 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
           // Forget the choice of a removed account, so the next one can take its place.
           onRemoved={() => {
             if (removing.id === chosenWebAccountId) setChosenWebAccountId(undefined);
-            if (message?.accountId === removing.id) setSelection(undefined);
+            const ofAccount = (accountId: number | undefined) => accountId === removing.id;
+            if (
+              ofAccount(message?.accountId) ||
+              pickedRows?.some((row) => ofAccount(row.entry.accountId))
+            ) {
+              setSelection(undefined);
+            }
           }}
           onClose={() => setRemoving(undefined)}
         />
       )}
+      <MessageMenu
+        at={menu?.at}
+        actions={menu && actionsFor(menu.target)}
+        onClose={() => setMenu(undefined)}
+      />
       {notices.toaster}
     </FluentProvider>
   );

@@ -149,6 +149,13 @@ export const en = {
   'list.sort': 'Sort',
   'list.expand': 'Show the messages of this conversation',
   'list.collapse': 'Hide the messages of this conversation',
+  'list.dragCount': '{count} items',
+  'list.pickedCount': '{count} items selected',
+  'list.clearPicked': 'Clear selection',
+  'menu.moveTo': 'Move to',
+  'menu.markRead': 'Mark as read',
+  'menu.markUnread': 'Mark as unread',
+  'menu.unflag': 'Clear flag',
 
   'filter.all': 'All',
   'filter.unread': 'Unread',

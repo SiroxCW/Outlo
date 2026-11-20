@@ -116,6 +116,23 @@ describe('core', () => {
     expect(messages[0]!.receivedAt).toBeGreaterThanOrEqual(messages.at(-1)!.receivedAt);
   });
 
+  it('tells what picked rows of conversations stand for', async () => {
+    const { client, inbox } = await startSeeded();
+    const query = { folderId: inbox.id, filter: 'all', conversations: true } as const;
+    const page = await client.request('messages.list', { ...query, offset: 0, limit: 500 });
+    const long = page.messages.find((entry) => (entry.conversation?.size ?? 0) > 1)!;
+    const whole = await client.request('conversations.get', {
+      messageId: long.id,
+      folderId: inbox.id,
+    });
+    const inFolder = whole.filter((entry) => entry.folderId === inbox.id).map((entry) => entry.id);
+    const sorted = (ids: number[]) => [...ids].sort((a, b) => a - b);
+    const of = (beyondFolder: boolean) =>
+      client.request('messages.ofConversations', { ids: [long.id], beyondFolder }).then(sorted);
+    expect(await of(false)).toEqual(sorted(inFolder));
+    expect(await of(true)).toEqual(sorted(whole.map((entry) => entry.id)));
+  });
+
   it('combines every inbox when asked for role inbox', async () => {
     const { client, folders } = await startSeeded();
     const inboxes = folders.filter((folder) => folder.role === 'inbox');
@@ -551,6 +568,12 @@ describe('core', () => {
       'folderId',
     );
     await expect(raw('messages.list', null)).rejects.toThrow('params');
+    await expect(
+      raw('messages.ofConversations', { ids: [1], beyondFolder: 'yes' }),
+    ).rejects.toThrow('beyondFolder');
+    await expect(
+      raw('messages.ofConversations', { ids: Array(10_001).fill(1), beyondFolder: false }),
+    ).rejects.toThrow('ids');
     await expect(raw('messages.get', { id: 1.5 })).rejects.toThrow('id');
     await expect(raw('messages.setRead', { ids: 'all', isRead: true })).rejects.toThrow('ids');
     await expect(raw('messages.setRead', { ids: [1], isRead: 'yes' })).rejects.toThrow('isRead');

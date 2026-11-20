@@ -269,6 +269,12 @@ export type CoreRequests = {
     params: { messageId: number; folderId: number };
     result: MessageSummary[];
   };
+  // What rows of a list grouped into conversations stand for: each message with the others of
+  // its conversation in its folder, or beyond it as far as the row counts the conversation.
+  'messages.ofConversations': {
+    params: { ids: number[]; beyondFolder: boolean };
+    result: number[];
+  };
   'messages.get': { params: { id: number }; result: Message | null };
   // Like messages.get, but fetches the text from the mail provider when it is not stored yet.
   'messages.loadBody': { params: { id: number }; result: Message | null };
@@ -528,6 +534,8 @@ export interface OutloBridge {
 }
 
 export const MAX_PAGE_SIZE = 500;
+// The most messages one command changes. The UI sends more in parts.
+export const MAX_IDS_PER_COMMAND = 10_000;
 // The most people one request suggests.
 export const MAX_SUGGESTIONS = 50;
 export const MAX_CONVERSATION_SIZE = 500;

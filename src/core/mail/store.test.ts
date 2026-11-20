@@ -229,6 +229,27 @@ describe('moving', () => {
     expect(store.moveMessages([a], elsewhere)).toEqual([]);
     expect(store.getMessage(a)!.folderId).toBe(inbox);
   });
+
+  it('puts only drafts into Drafts and only mail the user sent into Sent Items', () => {
+    const base = { accountId, parentId: null, isFavorite: false, sortOrder: 2 };
+    const drafts = store.insertFolder({ ...base, name: 'Drafts', role: 'drafts' });
+    const sent = store.insertFolder({ ...base, name: 'Sent Items', role: 'sent' });
+    const deleted = store.insertFolder({ ...base, name: 'Deleted Items', role: 'deleted' });
+    const own = { name: 'Alex Morgan', address: 'ALEX@mailbox.example' };
+    const received = add();
+    const mine = add({ folderId: deleted, from: own });
+    const draft = add({ folderId: deleted, from: own, isDraft: true });
+    const where = (id: number) => store.getMessage(id)!.folderId;
+
+    expect(store.moveMessages([received, mine], drafts)).toEqual([]);
+    expect(store.moveMessages([received, mine, draft], drafts)).toEqual([deleted, drafts]);
+    expect([where(received), where(mine), where(draft)]).toEqual([inbox, deleted, drafts]);
+    expect(store.moveMessages([received, draft], sent)).toEqual([]);
+    expect(store.moveMessages([received, mine], sent)).toEqual([deleted, sent]);
+    expect([where(received), where(mine)]).toEqual([inbox, sent]);
+    // Other folders take anything.
+    expect(store.moveMessages([mine, draft], archive)).toEqual([sent, archive, drafts]);
+  });
 });
 
 describe('setFlagged', () => {
@@ -633,6 +654,37 @@ describe('conversations', () => {
     expect(ofConversation(binned, deleted)).toEqual([binned, reply, first]);
     expect(ofConversation(alone)).toEqual([alone]);
     expect(ofConversation(9_999)).toEqual([]);
+  });
+
+  it('finds what picked rows stand for: their conversations in the folder, or as the row counts', () => {
+    const thread = store.insertThread(accountId);
+    const first = add({ threadId: thread, receivedAt: 100 });
+    const answer = add({ threadId: thread, receivedAt: 300 });
+    const reply = add({ threadId: thread, folderId: sent, receivedAt: 200 });
+    const binned = add({ threadId: thread, folderId: deleted, receivedAt: 400 });
+    const spam = add({ threadId: thread, folderId: junk, receivedAt: 500 });
+    const other = store.insertThread(accountId);
+    const second = add({ threadId: other });
+    const secondAnswer = add({ threadId: other });
+    const alone = add({ threadId: null });
+    add({ threadId: store.insertThread(accountId) });
+    const of = (ids: number[], beyondFolder = false) =>
+      store.conversationsOf(ids, beyondFolder).sort((a, b) => a - b);
+
+    expect(of([answer])).toEqual([first, answer]);
+    expect(of([answer], true)).toEqual([first, answer, reply]);
+    // From Deleted Items the conversation is the one shown there.
+    expect(of([binned])).toEqual([binned]);
+    expect(of([binned], true)).toEqual([first, answer, reply, binned]);
+    expect(of([spam], true)).toEqual([first, answer, reply, spam]);
+    expect(of([answer, second, alone, 9_999])).toEqual([
+      first,
+      answer,
+      second,
+      secondAnswer,
+      alone,
+    ]);
+    expect(of([])).toEqual([]);
   });
 
   it('finds the newer message of a conversation through an index', () => {

@@ -41,10 +41,12 @@ import {
   WindowRegular,
 } from '@fluentui/react-icons';
 import { useMemo, useState, type ReactElement, type ReactNode } from 'react';
-import type { Folder, Message, ResponseKind, TitleBarStyle } from '@shared/api';
+import type { Folder, TitleBarStyle } from '@shared/api';
 import { t } from '../i18n';
 import { withKeys, type Command } from './shortcuts';
 import type { ComposeActions } from '../mail/composeActions';
+import type { MailActions } from '../mail/mailActions';
+import { moveTargets } from '../mail/picking';
 import { THEME_CHOICES, THEME_LABELS, type ThemeChoice } from '../theme';
 
 const useStyles = makeStyles({
@@ -103,22 +105,13 @@ const useStyles = makeStyles({
 });
 
 interface RibbonProps {
-  message: Message | null | undefined;
+  // For the open message or the picked rows.
+  actions: MailActions;
   theme: ThemeChoice;
   titleBar: TitleBarStyle;
   onToggleFolders(): void;
-  onSetRead(isRead: boolean): void;
-  onSetFlagged(isFlagged: boolean): void;
   // Undefined where no account can write mail.
   onNewMail: (() => void) | undefined;
-  // Undefined or false where the action does not apply to the open message.
-  onRespond: ((kind: ResponseKind) => void) | undefined;
-  onDelete: (() => void) | undefined;
-  onArchive: (() => void) | undefined;
-  junk: { notJunk: boolean; onClick(): void } | false | undefined;
-  // The folders of the open message's account, as places to move it to.
-  folders: Folder[];
-  onMove(folderId: number): void;
   onTheme(theme: ThemeChoice): void;
   onTitleBar(style: TitleBarStyle): void;
   demo: boolean;
@@ -175,37 +168,21 @@ function WithKeys({
   );
 }
 
-// The folders a message can be moved to, in the order of the folder pane, with their depth.
-function moveTargets(folders: Folder[], currentId: number | undefined) {
-  const byId = new Map(folders.map((folder) => [folder.id, folder]));
-  const depth = (folder: Folder) => {
-    let level = 0;
-    for (let parent = folder.parentId; parent !== null && level < 20; level++) {
-      parent = byId.get(parent)?.parentId ?? null;
-    }
-    return level;
-  };
-  // The outbox holds what is being sent. Nothing is moved there by hand.
-  return folders
-    .filter((folder) => folder.id !== currentId && folder.role !== 'outbox')
-    .map((folder) => ({ folder, depth: depth(folder) }));
-}
-
 function MoveMenu({
   folders,
-  currentId,
+  accepts,
   onMove,
   open,
   onOpenChange,
 }: {
   folders: Folder[];
-  currentId: number | undefined;
+  accepts(folder: Folder): boolean;
   onMove(folderId: number): void;
   open: boolean;
   onOpenChange(open: boolean): void;
 }) {
   const styles = useStyles();
-  const targets = useMemo(() => moveTargets(folders, currentId), [folders, currentId]);
+  const targets = useMemo(() => moveTargets(folders, accepts), [folders, accepts]);
   return (
     <Menu
       open={open && targets.length > 0}
@@ -279,9 +256,9 @@ export function Ribbon(props: RibbonProps) {
   const [chosen, setTab] = useState<RibbonTab>('home');
   // The Move menu opened by its key shows on the Home tab.
   const tab = props.moveOpen || (chosen === 'insert' && !props.compose) ? 'home' : chosen;
-  const { message, compose } = props;
-  const withMessage = (action: () => void) => (message ? action : undefined);
-  const respond = props.onRespond;
+  const { actions, compose } = props;
+  const { marks } = actions;
+  const respond = actions.respond;
 
   return (
     <div>
@@ -318,26 +295,26 @@ export function Ribbon(props: RibbonProps) {
             <Large
               label={t('ribbon.delete')}
               icon={<DeleteRegular />}
-              onClick={props.onDelete}
+              onClick={actions.delete}
               keys={['delete']}
             />
             <Large
               label={t('ribbon.archive')}
               icon={<ArchiveRegular />}
-              onClick={props.onArchive}
+              onClick={actions.archive}
               keys={['archive']}
             />
-            {props.junk && props.junk.notJunk ? (
+            {actions.junk && actions.junk.notJunk ? (
               <Large
                 label={t('ribbon.notJunk')}
                 icon={<ShieldCheckmarkRegular />}
-                onClick={props.junk.onClick}
+                onClick={actions.junk.onClick}
               />
             ) : (
               <Large
                 label={t('ribbon.junk')}
                 icon={<ShieldErrorRegular />}
-                onClick={props.junk ? props.junk.onClick : undefined}
+                onClick={actions.junk ? actions.junk.onClick : undefined}
               />
             )}
           </Group>
@@ -365,9 +342,9 @@ export function Ribbon(props: RibbonProps) {
           </Group>
           <Group label={t('ribbon.move')}>
             <MoveMenu
-              folders={props.folders}
-              currentId={message?.folderId}
-              onMove={props.onMove}
+              folders={actions.folders}
+              accepts={actions.accepts}
+              onMove={actions.move}
               open={props.moveOpen}
               onOpenChange={props.onMoveOpenChange}
             />
@@ -375,16 +352,16 @@ export function Ribbon(props: RibbonProps) {
           <Group label={t('ribbon.tags')}>
             <Large
               label={t('ribbon.readUnread').replace(' / ', ' /\n')}
-              icon={message?.isRead ? <MailUnreadRegular /> : <MailReadRegular />}
-              onClick={withMessage(() => props.onSetRead(!message!.isRead))}
+              icon={marks?.isRead ? <MailUnreadRegular /> : <MailReadRegular />}
+              onClick={marks && (() => actions.setRead(!marks.isRead))}
               keys={['read', 'unread']}
             />
             <div className={styles.column}>
               <Small label={t('ribbon.categorize')} icon={<TagRegular />} />
               <Small
                 label={t('ribbon.flag')}
-                icon={message?.isFlagged ? <FlagFilled /> : <FlagRegular />}
-                onClick={withMessage(() => props.onSetFlagged(!message!.isFlagged))}
+                icon={marks?.isFlagged ? <FlagFilled /> : <FlagRegular />}
+                onClick={marks && (() => actions.setFlagged(!marks.isFlagged))}
                 keys={['flag']}
               />
               <Small label={t('ribbon.pin')} icon={<PinRegular />} />

@@ -1,5 +1,5 @@
-import { Spinner } from '@fluentui/react-components';
-import { MailRegular } from '@fluentui/react-icons';
+import { Button, Spinner } from '@fluentui/react-components';
+import { MailMultipleRegular, MailRegular } from '@fluentui/react-icons';
 import type { ResponseKind } from '@shared/api';
 import type { OpenMessage } from '../core/useMessage';
 import { t } from '../i18n';
@@ -20,6 +20,20 @@ export function ReadingPlaceholder({ loading }: { loading: boolean }) {
           {t('reading.empty')}
         </>
       )}
+    </div>
+  );
+}
+
+// What the reading pane shows while several rows of the list are picked.
+export function PickedPlaceholder({ count, onClear }: { count: number; onClear(): void }) {
+  const styles = useReadingStyles();
+  return (
+    <div className={styles.empty}>
+      <MailMultipleRegular className={styles.emptyIcon} />
+      {t('list.pickedCount').replace('{count}', String(count))}
+      <Button appearance="subtle" onClick={onClear}>
+        {t('list.clearPicked')}
+      </Button>
     </div>
   );
 }

@@ -28,10 +28,11 @@ import {
   PersonKeyRegular,
   SendRegular,
 } from '@fluentui/react-icons';
-import { useState, type ReactElement } from 'react';
+import { useState, type DragEvent, type ReactElement } from 'react';
 import type { Account, AccountSyncStatus, Folder, FolderRole } from '@shared/api';
 import type { Mailboxes } from '../core/useFolders';
 import { t } from '../i18n';
+import { MESSAGES_DRAG_TYPE } from './picking';
 
 const useStyles = makeStyles({
   root: { height: '100%', overflowY: 'auto', padding: '4px 0 8px 8px', boxSizing: 'border-box' },
@@ -54,6 +55,12 @@ const useStyles = makeStyles({
     ':disabled': { color: tokens.colorNeutralForegroundDisabled },
   },
   section: { fontWeight: tokens.fontWeightSemibold, paddingLeft: '8px' },
+  // A folder that takes the dragged messages when they are let go.
+  dropping: {
+    backgroundColor: tokens.colorBrandBackground2,
+    boxShadow: `inset 0 0 0 1px ${tokens.colorBrandStroke1}`,
+    ':hover:enabled': { backgroundColor: tokens.colorBrandBackground2 },
+  },
   selected: {
     backgroundColor: tokens.colorNeutralBackground1Selected,
     fontWeight: tokens.fontWeightSemibold,
@@ -133,6 +140,8 @@ interface FolderPaneProps {
   onSelectWeb(accountId: number): void;
   onFullSignIn?: (account: Account) => void;
   syncStatus: AccountSyncStatus[];
+  // Set while messages of the list are dragged: which folders take them, and the drop.
+  drop?: { accepts(folder: Folder): boolean; onDrop(folder: Folder): void };
 }
 
 export function FolderPane(props: FolderPaneProps) {
@@ -141,6 +150,13 @@ export function FolderPane(props: FolderPaneProps) {
     props.syncStatus.find((status) => status.accountId === account.id);
   const styles = useStyles();
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  // The folder under the dragged messages, by the key of its row.
+  const [dropKey, setDropKey] = useState<string>();
+  const { drop } = props;
+  const takes = (event: DragEvent, folder: Folder) =>
+    drop !== undefined &&
+    event.dataTransfer.types.includes(MESSAGES_DRAG_TYPE) &&
+    drop.accepts(folder);
   const toggle = (key: string) =>
     setCollapsed((current) => {
       const next = new Set(current);
@@ -235,10 +251,27 @@ export function FolderPane(props: FolderPaneProps) {
       <button
         key={key}
         type="button"
-        className={mergeClasses(styles.row, folder.id === selectedFolderId && styles.selected)}
+        className={mergeClasses(
+          styles.row,
+          folder.id === selectedFolderId && styles.selected,
+          dropKey === key && drop && styles.dropping,
+        )}
         style={{ paddingLeft: 28 + depth * 16 }}
         aria-current={folder.id === selectedFolderId}
         onClick={() => onSelect(folder.id)}
+        onDragOver={(event) => {
+          if (!takes(event, folder)) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = 'move';
+          setDropKey(key);
+        }}
+        onDragLeave={() => setDropKey((current) => (current === key ? undefined : current))}
+        onDrop={(event) => {
+          setDropKey(undefined);
+          if (!takes(event, folder)) return;
+          event.preventDefault();
+          drop?.onDrop(folder);
+        }}
       >
         <span className={styles.icon}>
           {folder.role ? ROLE_ICONS[folder.role] : <FolderRegular />}

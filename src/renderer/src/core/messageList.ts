@@ -1,5 +1,12 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
-import type { ListEntry, ListFilter, ListTarget, MessageFilter, MessageSort } from '@shared/api';
+import {
+  MAX_PAGE_SIZE,
+  type ListEntry,
+  type ListFilter,
+  type ListTarget,
+  type MessageFilter,
+  type MessageSort,
+} from '@shared/api';
 import { createDateGroups } from '../mail/dateGroups';
 import type { ListGroup } from '../mail/listLayout';
 import { groupLabel } from '../mail/sorting';
@@ -37,6 +44,8 @@ export class MessageListSource {
   private version = 0;
   private keepId: number | undefined;
   private readonly pages = new Map<number, Page>();
+  // The loaded rows by message ID, made when first asked for after the pages changed.
+  private index: Map<number, { entry: ListEntry; offset: number }> | undefined;
   private readonly requested = new Set<string>();
   private readonly listeners = new Set<() => void>();
 
@@ -84,6 +93,35 @@ export class MessageListSource {
       if (index >= 0) return pageIndex * PAGE_SIZE + index;
     }
     return undefined;
+  }
+
+  // A loaded row and where it is, also from a page about to be loaded again. Nothing is fetched.
+  peek(id: number): { entry: ListEntry; offset: number } | undefined {
+    if (!this.index) {
+      this.index = new Map();
+      // Map keeps insertion order, so the page loaded last wins.
+      for (const [pageIndex, page] of this.pages) {
+        page.messages.forEach((entry, index) =>
+          this.index!.set(entry.id, { entry, offset: pageIndex * PAGE_SIZE + index }),
+        );
+      }
+    }
+    return this.index.get(id);
+  }
+
+  // The rows from one position to another, both included, as the list shows them now. They
+  // are fetched afresh, in parts, and do not take the place of the pages on screen.
+  async rows(from: number, to: number): Promise<ListEntry[]> {
+    const parts: Promise<ListEntry[]>[] = [];
+    for (let offset = from; offset <= to; offset += MAX_PAGE_SIZE) {
+      const limit = Math.min(MAX_PAGE_SIZE, to - offset + 1);
+      parts.push(
+        window.outlo
+          .request('messages.list', { ...this.query, offset, limit })
+          .then((page) => page.messages),
+      );
+    }
+    return (await Promise.all(parts)).flat();
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -163,6 +201,7 @@ export class MessageListSource {
         if (version !== this.version) return;
         this.pages.delete(pageIndex);
         this.pages.set(pageIndex, { version, messages: result.messages });
+        this.index = undefined;
         // Map keeps insertion order, so the first key is the page that was loaded longest ago.
         while (this.pages.size > MAX_CACHED_PAGES) {
           this.pages.delete(this.pages.keys().next().value!);

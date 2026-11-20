@@ -8,7 +8,9 @@ import {
   useMemo,
   useRef,
   useState,
+  type DragEvent,
   type KeyboardEvent,
+  type MouseEvent,
   type Ref,
 } from 'react';
 import type { Folder, ListEntry, MessageFilter, MessageSummary } from '@shared/api';
@@ -17,7 +19,23 @@ import type { ListView, MessageListSource, MessageListState } from '../core/mess
 import { t } from '../i18n';
 import { createListLayout, expandRow, type ListRow } from './listLayout';
 import { ListMenus } from './ListMenus';
-import { CHILD_ROW_HEIGHT, ChildRow, MESSAGE_ROW_HEIGHT, MessageRow } from './MessageRow';
+import {
+  CHILD_ROW_HEIGHT,
+  ChildRow,
+  MESSAGE_ROW_HEIGHT,
+  MessageRow,
+  type QuickAction,
+  type RowEvents,
+} from './MessageRow';
+import {
+  canMoveRows,
+  MAX_PICKED,
+  MESSAGES_DRAG_TYPE,
+  rowKey,
+  toggled,
+  type PickedRow,
+  type Target,
+} from './picking';
 
 const HEADER_ROW_HEIGHT = 32;
 const ROW_HEIGHTS: Record<ListRow['kind'], number> = {
@@ -70,6 +88,22 @@ const useStyles = makeStyles({
     justifyContent: 'center',
     fontSize: '12px',
   },
+  // Shown under the mouse while rows are dragged, and kept out of sight otherwise.
+  dragLabel: {
+    position: 'fixed',
+    top: '-200px',
+    left: 0,
+    maxWidth: '280px',
+    padding: '6px 12px',
+    borderRadius: tokens.borderRadiusMedium,
+    backgroundColor: tokens.colorBrandBackground,
+    color: tokens.colorNeutralForegroundOnBrand,
+    fontSize: tokens.fontSizeBase300,
+    whiteSpace: 'nowrap',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    pointerEvents: 'none',
+  },
   empty: {
     flexGrow: 1,
     display: 'flex',
@@ -101,19 +135,35 @@ interface MessageListProps {
   onFilter(filter: MessageFilter): void;
   onView(view: ListView): void;
   onSelect(message: MessageSummary, child: boolean): void;
+  // Two or more rows picked with Ctrl or Shift. Then no message is open.
+  picked: readonly PickedRow[] | undefined;
+  // Picks rows. One opens, none closes what is open.
+  onPick(rows: PickedRow[]): void;
+  // The messages of the open conversation, so the app knows how a picked one is now.
+  onChildren(messages: MessageSummary[]): void;
+  // The right mouse button on a row, and what the menu is for.
+  onMenu(target: Target, at: { x: number; y: number }): void;
+  // Rows dragged, or undefined when the drag is over.
+  onDrag(target: Target | undefined): void;
+  onQuick(row: PickedRow, action: QuickAction): void;
   // The Delete key. Undefined where the open message cannot be deleted.
   onDelete: (() => void) | undefined;
 }
 
 export function MessageList(props: MessageListProps) {
   const styles = useStyles();
-  const { folder, view, source, state, selectedId } = props;
+  const { folder, view, source, state, selectedId, picked, onChildren } = props;
   // The newest message of an open conversation has two rows: the conversation's and its own.
   // Only the one the user clicked is marked.
   const pickedChild = props.selectedChild;
   const scrollRef = useRef<HTMLDivElement>(null);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  // The row the keys move from, and where Shift picks from.
   const selectedOffset = useRef<number>(undefined);
+  const anchorOffset = useRef<number>(undefined);
+  // Picking a range waits for its rows. A click in the meantime wins.
+  const pickRound = useRef(0);
+  const dragLabel = useRef<HTMLDivElement>(null);
   // The conversation whose messages are shown below its row. One at a time.
   const [open, setOpen] = useState<OpenConversation>();
   const foldersById = useMemo(
@@ -148,8 +198,11 @@ export function MessageList(props: MessageListProps) {
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: 0 });
     selectedOffset.current = undefined;
+    anchorOffset.current = undefined;
+    pickRound.current++;
     setOpen(undefined);
   }, [source]);
+  useEffect(() => onChildren(open?.messages ?? []), [open, onChildren]);
 
   const loadConversation = useCallback(async (message: MessageSummary, offset: number) => {
     if (message.threadId === null) return;
@@ -184,27 +237,118 @@ export function MessageList(props: MessageListProps) {
 
   const select = (message: MessageSummary, offset: number, child = false) => {
     selectedOffset.current = offset;
+    anchorOffset.current = offset;
+    pickRound.current++;
     props.onSelect(message, child);
   };
 
-  // Opens the next or previous row and scrolls it into view.
-  const step = (by: 1 | -1) => {
-    if (!source || !state || state.total === 0) return;
-    // A filtered list drops the message that was open before, so the open one may have moved.
-    // One opened from elsewhere, like the next after a delete, has no offset here yet.
+  // Where the open message is in the list. One opened from elsewhere has no offset here yet.
+  const currentOffset = () => {
     let current = selectedOffset.current;
     if (
       selectedId !== undefined &&
-      (current === undefined || source.get(current)?.id !== selectedId)
+      (current === undefined || source?.get(current)?.id !== selectedId)
     ) {
-      current = source.offsetOf(selectedId) ?? current;
+      current = source?.offsetOf(selectedId) ?? current;
     }
+    return current;
+  };
+
+  // The open message as a row, so Ctrl can add another one to it.
+  const openRow = (): PickedRow | undefined => {
+    if (selectedId === undefined) return undefined;
+    const top = pickedChild ? undefined : source?.peek(selectedId);
+    if (top) return { entry: top.entry, child: false };
+    const child = open?.messages.find((entry) => entry.id === selectedId);
+    return child && { entry: child, child: true };
+  };
+  const pickedKeys = useMemo(() => new Set(picked?.map(rowKey)), [picked]);
+  const isPicked = (row: PickedRow) => pickedKeys.has(rowKey(row));
+
+  // Shift picks the rows from where it started to here, up to MAX_PICKED of them.
+  const pickRange = async (from: number, to: number) => {
+    if (!source) return;
+    const round = ++pickRound.current;
+    const start = to >= from ? from : Math.max(to, from - MAX_PICKED + 1);
+    const end = to >= from ? Math.min(to, from + MAX_PICKED - 1) : from;
+    const entries = await source.rows(start, end).catch(() => undefined);
+    if (!entries || round !== pickRound.current) return;
+    selectedOffset.current = to;
+    props.onPick(entries.map((entry) => ({ entry, child: false })));
+  };
+
+  // A click opens the row. With Ctrl it is added to the picked rows or taken out, with Shift
+  // the rows up to it are picked.
+  const click = (entry: MessageSummary, offset: number, child: boolean, event: MouseEvent) => {
+    if (event.shiftKey) {
+      anchorOffset.current ??= currentOffset() ?? offset;
+      void pickRange(anchorOffset.current, offset);
+      return;
+    }
+    if (!event.ctrlKey && !event.metaKey) {
+      select(entry, offset, child);
+      return;
+    }
+    selectedOffset.current = offset;
+    anchorOffset.current = offset;
+    pickRound.current++;
+    const here = openRow();
+    props.onPick(toggled(picked ?? (here ? [here] : []), { entry, child }));
+  };
+
+  const eventsOf = (row: PickedRow, offset: number): RowEvents => ({
+    // The menu is for the picked rows when the row is one of them. Another row opens first,
+    // as in Outlook.
+    onMenu: (event) => {
+      const many = isPicked(row);
+      if (!many && !(row.entry.id === selectedId && row.child === pickedChild)) {
+        select(row.entry, offset, row.child);
+      }
+      props.onMenu(many ? 'selection' : [row], { x: event.clientX, y: event.clientY });
+    },
+    onDragStart: (event: DragEvent) => {
+      const many = isPicked(row);
+      const count = many ? (picked?.length ?? 1) : 1;
+      event.dataTransfer.setData(MESSAGES_DRAG_TYPE, String(count));
+      event.dataTransfer.effectAllowed = 'move';
+      const label = dragLabel.current;
+      if (label) {
+        label.textContent =
+          count === 1
+            ? row.entry.subject || t('reading.noSubject')
+            : t('list.dragCount').replace('{count}', String(count));
+        event.dataTransfer.setDragImage(label, -12, -12);
+      }
+      props.onDrag(many ? 'selection' : [row]);
+    },
+    onDragEnd: () => props.onDrag(undefined),
+    onQuick: (action) => props.onQuick(row, action),
+    canDelete: canMoveRows([row], props.folders, 'deleted'),
+  });
+
+  const scrollTo = (offset: number) => {
+    const row = layout.rowOfOffset(offset);
+    if (row !== null) virtualizer.scrollToIndex(row);
+  };
+
+  // Opens the next or previous row and scrolls it into view. With Shift the rows up to it are
+  // picked instead.
+  const step = (by: 1 | -1, extend = false) => {
+    if (!source || !state || state.total === 0) return;
+    // A filtered list drops the message that was open before, so the open one may have moved.
+    const current = currentOffset();
     const offset = Math.min(state.total - 1, Math.max(0, current === undefined ? 0 : current + by));
+    if (extend) {
+      anchorOffset.current ??= current ?? offset;
+      selectedOffset.current = offset;
+      void pickRange(anchorOffset.current, offset);
+      scrollTo(offset);
+      return;
+    }
     const message = source.get(offset);
     if (!message) return;
     select(message, offset);
-    const row = layout.rowOfOffset(offset);
-    if (row !== null) virtualizer.scrollToIndex(row);
+    scrollTo(offset);
   };
   useImperativeHandle(props.commands, () => ({ step }));
 
@@ -214,10 +358,16 @@ export function MessageList(props: MessageListProps) {
       props.onDelete();
       return;
     }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a' && state?.total) {
+      event.preventDefault();
+      anchorOffset.current = 0;
+      void pickRange(0, state.total - 1);
+      return;
+    }
     const by = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
     if (by === 0) return;
     event.preventDefault();
-    step(by);
+    step(by, event.shiftKey);
   };
 
   const isInbox = props.allInboxes || folder?.role === 'inbox';
@@ -293,14 +443,20 @@ export function MessageList(props: MessageListProps) {
                 const inList = props.allInboxes
                   ? childFolder?.role === 'inbox'
                   : child.folderId === folder?.id;
+                const childRow = { entry: child, child: true };
                 return (
                   <div key={`child-${child.id}`} className={styles.row} style={style}>
                     <ChildRow
                       message={child}
                       folderName={inList ? undefined : childFolder?.name}
-                      selected={child.id === selectedId && (pickedChild || !isHead)}
+                      selected={
+                        picked
+                          ? isPicked(childRow)
+                          : child.id === selectedId && (pickedChild || !isHead)
+                      }
                       now={state?.now ?? FALLBACK_NOW}
-                      onSelect={(selected) => select(selected, row.offset, true)}
+                      onSelect={(selected, event) => click(selected, row.offset, true, event)}
+                      events={eventsOf(childRow, row.offset)}
                     />
                   </div>
                 );
@@ -313,12 +469,14 @@ export function MessageList(props: MessageListProps) {
                     message={message}
                     selected={
                       message !== undefined &&
-                      message.id === selectedId &&
-                      !(expanded && pickedChild)
+                      (picked
+                        ? isPicked({ entry: message, child: false })
+                        : message.id === selectedId && !(expanded && pickedChild))
                     }
                     showRecipient={folder?.role === 'sent' || folder?.role === 'drafts'}
                     now={state?.now ?? FALLBACK_NOW}
-                    onSelect={(selected) => select(selected, row.offset)}
+                    onSelect={(selected, event) => click(selected, row.offset, false, event)}
+                    events={message && eventsOf({ entry: message, child: false }, row.offset)}
                     expanded={expanded}
                     onToggle={(entry) => toggleConversation(entry, row.offset)}
                   />
@@ -326,6 +484,7 @@ export function MessageList(props: MessageListProps) {
               );
             })}
           </div>
+          <div ref={dragLabel} className={styles.dragLabel} aria-hidden />
         </div>
       )}
     </section>

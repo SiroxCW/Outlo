@@ -3,13 +3,33 @@ import {
   AttachRegular,
   ChevronDownRegular,
   ChevronRightRegular,
+  DeleteRegular,
   FlagFilled,
+  FlagRegular,
   ImportantFilled,
+  MailReadRegular,
+  MailUnreadRegular,
 } from '@fluentui/react-icons';
-import { memo } from 'react';
+import { memo, type DragEvent, type MouseEvent, type ReactElement } from 'react';
 import type { ListEntry, MessageSummary } from '@shared/api';
 import { t } from '../i18n';
 import { formatAddresses, formatListTime } from './format';
+
+// The buttons a row shows while the mouse is on it, as in Outlook. They act on that row only.
+export type QuickAction = 'delete' | 'read' | 'unread' | 'flag' | 'unflag';
+
+// What a row tells the list besides a click: the right mouse button, a drag and its buttons.
+export interface RowEvents {
+  onMenu(event: MouseEvent): void;
+  onDragStart(event: DragEvent): void;
+  onDragEnd(): void;
+  onQuick(action: QuickAction): void;
+  canDelete: boolean;
+}
+
+// Class names the hover of a row refers to.
+const QUICK = 'outlo-quick';
+const MARKS = 'outlo-marks';
 
 export const MESSAGE_ROW_HEIGHT = 72;
 export const CHILD_ROW_HEIGHT = 52;
@@ -29,6 +49,8 @@ const useStyles = makeStyles({
     fontSize: tokens.fontSizeBase200,
     lineHeight: '20px',
     ':hover': { backgroundColor: tokens.colorNeutralBackground1Hover },
+    [`:hover .${QUICK}`]: { display: 'flex' },
+    [`:hover .${MARKS}`]: { display: 'none' },
   },
   child: { height: `${CHILD_ROW_HEIGHT}px`, paddingLeft: '52px' },
   selected: {
@@ -73,6 +95,25 @@ const useStyles = makeStyles({
   folder: { flexShrink: 0, color: tokens.colorBrandForeground1 },
   time: { flexShrink: 0 },
   icons: { display: 'flex', gap: '4px', flexShrink: 0, fontSize: '14px' },
+  quick: { display: 'none', gap: '2px', flexShrink: 0, margin: '-2px 0' },
+  quickButton: {
+    width: '24px',
+    height: '24px',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 0,
+    border: 'none',
+    borderRadius: tokens.borderRadiusMedium,
+    backgroundColor: 'transparent',
+    color: tokens.colorNeutralForeground2,
+    fontSize: '16px',
+    cursor: 'pointer',
+    ':hover': {
+      backgroundColor: tokens.colorNeutralBackground1Pressed,
+      color: tokens.colorBrandForeground1,
+    },
+  },
   flag: { color: tokens.colorPaletteRedForeground1 },
   important: { color: tokens.colorPaletteRedForeground1 },
   draft: { color: tokens.colorPaletteRedForeground1 },
@@ -84,13 +125,81 @@ const useStyles = makeStyles({
   },
 });
 
+function QuickButton(props: { label: string; icon: ReactElement; onClick(): void }) {
+  const styles = useStyles();
+  return (
+    <button
+      type="button"
+      className={styles.quickButton}
+      title={props.label}
+      aria-label={props.label}
+      tabIndex={-1}
+      // The row is not opened by its buttons.
+      onClick={(event) => {
+        event.stopPropagation();
+        props.onClick();
+      }}
+    >
+      {props.icon}
+    </button>
+  );
+}
+
+function QuickActions({
+  events,
+  unread,
+  flagged,
+}: {
+  events: RowEvents;
+  unread: boolean;
+  flagged: boolean;
+}) {
+  const styles = useStyles();
+  return (
+    <span className={mergeClasses(QUICK, styles.quick)}>
+      {events.canDelete && (
+        <QuickButton
+          label={t('ribbon.delete')}
+          icon={<DeleteRegular />}
+          onClick={() => events.onQuick('delete')}
+        />
+      )}
+      <QuickButton
+        label={t(unread ? 'menu.markRead' : 'menu.markUnread')}
+        icon={unread ? <MailReadRegular /> : <MailUnreadRegular />}
+        onClick={() => events.onQuick(unread ? 'read' : 'unread')}
+      />
+      <QuickButton
+        label={t(flagged ? 'menu.unflag' : 'ribbon.flag')}
+        icon={flagged ? <FlagFilled /> : <FlagRegular />}
+        onClick={() => events.onQuick(flagged ? 'unflag' : 'flag')}
+      />
+    </span>
+  );
+}
+
+// What makes a row a thing to right-click and drag.
+function rowHandlers(events: RowEvents | undefined) {
+  if (!events) return {};
+  return {
+    draggable: true,
+    onContextMenu: (event: MouseEvent) => {
+      event.preventDefault();
+      events.onMenu(event);
+    },
+    onDragStart: events.onDragStart,
+    onDragEnd: events.onDragEnd,
+  };
+}
+
 interface MessageRowProps {
   message: ListEntry | undefined;
   selected: boolean;
   // Sent mail shows who it went to, everything else who it came from.
   showRecipient: boolean;
   now: Date;
-  onSelect(message: ListEntry): void;
+  onSelect(message: ListEntry, event: MouseEvent): void;
+  events?: RowEvents;
   // Set for a conversation of more than one message.
   expanded?: boolean;
   onToggle?(message: ListEntry): void;
@@ -128,7 +237,8 @@ export const MessageRow = memo(function MessageRow(props: MessageRowProps) {
       role="option"
       aria-selected={selected}
       aria-expanded={expandable ? props.expanded === true : undefined}
-      onClick={() => props.onSelect(message)}
+      onClick={(event) => props.onSelect(message, event)}
+      {...rowHandlers(props.events)}
     >
       {unread && <div className={styles.unreadBar} />}
       {expandable && (
@@ -149,11 +259,12 @@ export const MessageRow = memo(function MessageRow(props: MessageRowProps) {
           {draft && <span className={styles.draft}>{t('list.draft')} </span>}
           {person || message.from.address}
         </span>
-        <span className={styles.icons}>
+        <span className={mergeClasses(MARKS, styles.icons)}>
           {message.importance === 'high' && <ImportantFilled className={styles.important} />}
           {files && <AttachRegular />}
           {flagged && <FlagFilled className={styles.flag} />}
         </span>
+        {props.events && <QuickActions events={props.events} unread={unread} flagged={flagged} />}
       </div>
       <div className={styles.line}>
         <span
@@ -181,7 +292,8 @@ interface ChildRowProps {
   folderName: string | undefined;
   selected: boolean;
   now: Date;
-  onSelect(message: MessageSummary): void;
+  onSelect(message: MessageSummary, event: MouseEvent): void;
+  events?: RowEvents;
 }
 
 // One message of an open conversation, below the row of the conversation.
@@ -194,17 +306,21 @@ export const ChildRow = memo(function ChildRow(props: ChildRowProps) {
       className={mergeClasses(styles.root, styles.child, selected && styles.selected)}
       role="option"
       aria-selected={selected}
-      onClick={() => props.onSelect(message)}
+      onClick={(event) => props.onSelect(message, event)}
+      {...rowHandlers(props.events)}
     >
       {unread && <div className={styles.unreadBar} />}
       <div className={styles.line}>
         <span className={mergeClasses(styles.sender, styles.ellipsis, unread && styles.unread)}>
           {message.from.name || message.from.address}
         </span>
-        <span className={styles.icons}>
+        <span className={mergeClasses(MARKS, styles.icons)}>
           {message.hasAttachments && <AttachRegular />}
           {message.isFlagged && <FlagFilled className={styles.flag} />}
         </span>
+        {props.events && (
+          <QuickActions events={props.events} unread={unread} flagged={message.isFlagged} />
+        )}
         <span className={mergeClasses(styles.time, unread && styles.unread)}>
           {formatListTime(message.receivedAt, props.now)}
         </span>

@@ -529,6 +529,24 @@ export class MailStore {
       .map(toSummary);
   }
 
+  // The messages these messages stand for in a list grouped into conversations: each with the
+  // others of its conversation in its folder. Beyond the folder: as far as the row counts the
+  // conversation, which leaves out Deleted Items and Junk unless the message is in there.
+  conversationsOf(ids: number[], beyondFolder: boolean): number[] {
+    return this.sql(
+      `WITH picked AS (
+         SELECT id, folder_id, thread_id FROM messages WHERE id IN (SELECT value FROM json_each(?1)))
+       SELECT id FROM picked
+       UNION
+       SELECT m.id FROM picked p JOIN messages m ON m.thread_id = p.thread_id
+         JOIN folders f ON f.id = m.folder_id
+       WHERE m.folder_id = p.folder_id
+         OR (?2 = 1 AND (f.role IS NULL OR f.role NOT IN ('deleted', 'junk')))`,
+    )
+      .all(JSON.stringify(ids), beyondFolder ? 1 : 0)
+      .map((row) => row.id as number);
+  }
+
   countByTime(
     folder: number | FolderRole,
     filter: MessageFilter,
@@ -771,8 +789,10 @@ export class MailStore {
     now: number,
   ): number[] {
     const find = this.sql(
-      `SELECT m.account_id, m.folder_id, m.remote_id, m.is_read, f.remote_id AS folder_remote_id
-       FROM messages m JOIN folders f ON f.id = m.folder_id WHERE m.id = ?`,
+      `SELECT m.account_id, m.folder_id, m.remote_id, m.is_read, f.remote_id AS folder_remote_id,
+         m.is_draft = 1 AS draft, lower(m.from_address) = lower(a.email) AS own
+       FROM messages m JOIN folders f ON f.id = m.folder_id JOIN accounts a ON a.id = m.account_id
+       WHERE m.id = ?`,
     );
     // The round of its new folder, so a round that runs there does not take it for gone.
     const update = this.sql('UPDATE messages SET folder_id = ?, sync_round = ? WHERE id = ?');
@@ -789,6 +809,10 @@ export class MailStore {
       const from = message.folder_id as number;
       const to = target(accountId);
       if (!to || to.account_id !== accountId || to.id === from) continue;
+      // Drafts takes only drafts and Sent Items only mail the user sent, as when it comes back
+      // from Deleted Items. Of a conversation moved there, the mail of others stays.
+      if (to.role === 'drafts' && !message.draft) continue;
+      if (to.role === 'sent' && (message.draft || !message.own)) continue;
       // Mail of a provider can only go to a folder the provider knows. A draft the provider does
       // not have yet moves here only, and follows there once it was made.
       const remoteId = message.remote_id as string | null;
