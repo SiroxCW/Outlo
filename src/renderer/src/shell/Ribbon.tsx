@@ -3,6 +3,7 @@ import {
   Divider,
   makeStyles,
   Menu,
+  MenuDivider,
   MenuItem,
   MenuList,
   MenuPopover,
@@ -36,12 +37,14 @@ import {
   PrintRegular,
   ShieldCheckmarkRegular,
   ShieldErrorRegular,
+  SignatureRegular,
   TagRegular,
   BeakerRegular,
   WindowRegular,
 } from '@fluentui/react-icons';
 import { useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import type { Folder, TitleBarStyle } from '@shared/api';
+import { useSignatures } from '../core/useSignatures';
 import { t } from '../i18n';
 import { withKeys, type Command } from './shortcuts';
 import type { ComposeActions } from '../mail/composeActions';
@@ -120,6 +123,8 @@ interface RibbonProps {
   onConversations(on: boolean): void;
   // Set while a draft is open. The Insert tab is there only then, as in Outlook.
   compose: ComposeActions | undefined;
+  // Opens the signature settings, starting with the account.
+  onSignatures(accountId: number): void;
   // The Move menu, which its key opens too.
   moveOpen: boolean;
   onMoveOpenChange(open: boolean): void;
@@ -211,6 +216,42 @@ function MoveMenu({
               {folder.name}
             </MenuItem>
           ))}
+        </MenuList>
+      </MenuPopover>
+    </Menu>
+  );
+}
+
+// The signatures of the draft's account, put in where the cursor is, as in Outlook.
+function SignatureMenu({
+  compose,
+  onSignatures,
+}: {
+  compose: ComposeActions;
+  onSignatures(accountId: number): void;
+}) {
+  const styles = useStyles();
+  const { signatures } = useSignatures();
+  const own = signatures?.filter((signature) => signature.accountId === compose.accountId) ?? [];
+  return (
+    <Menu>
+      <MenuTrigger disableButtonEnhancement>
+        <Button className={styles.large} appearance="subtle" icon={<SignatureRegular />}>
+          {t('ribbon.signature')}
+        </Button>
+      </MenuTrigger>
+      <MenuPopover>
+        <MenuList className={styles.folderMenu}>
+          {own.length === 0 && <MenuItem disabled>{t('ribbon.noSignatures')}</MenuItem>}
+          {own.map((signature) => (
+            <MenuItem key={signature.id} onClick={() => compose.insertSignature(signature.html)}>
+              {signature.name}
+            </MenuItem>
+          ))}
+          <MenuDivider />
+          <MenuItem onClick={() => onSignatures(compose.accountId)}>
+            {t('ribbon.signatures')}
+          </MenuItem>
         </MenuList>
       </MenuPopover>
     </Menu>
@@ -385,6 +426,7 @@ export function Ribbon(props: RibbonProps) {
               icon={<AttachRegular />}
               onClick={compose.attachFiles}
             />
+            <SignatureMenu compose={compose} onSignatures={props.onSignatures} />
           </Group>
           <Group label={t('ribbon.links')}>
             <Large

@@ -11,31 +11,12 @@ import {
   MessageBarBody,
   mergeClasses,
   Spinner,
-  ToggleButton,
   tokens,
   Tooltip,
 } from '@fluentui/react-components';
-import {
-  DeleteRegular,
-  MoreHorizontalRegular,
-  SendRegular,
-  TextBoldRegular,
-  TextBulletListLtrRegular,
-  TextItalicRegular,
-  TextNumberListLtrRegular,
-  TextUnderlineRegular,
-} from '@fluentui/react-icons';
-import { EditorContent, useEditor, useEditorState, type Editor } from '@tiptap/react';
-import StarterKit from '@tiptap/starter-kit';
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type DragEvent,
-  type KeyboardEvent,
-  type ReactElement,
-} from 'react';
+import { DeleteRegular, MoreHorizontalRegular, SendRegular } from '@fluentui/react-icons';
+import { EditorContent, useEditor, type Editor } from '@tiptap/react';
+import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
 import {
   MAX_ATTACHMENT_SIZE,
   MAX_PICTURE_SIZE,
@@ -60,6 +41,8 @@ import { MessageBody } from './MessageBody';
 import { RecipientField } from './RecipientField';
 import { commandOf, withKeys } from '../shell/shortcuts';
 import { prepareMail } from './sanitize';
+import { FormatBar } from './FormatBar';
+import { mailTextKit } from './textKit';
 
 // A draft is saved this long after the user stopped typing, and at the latest this long after
 // the first change that was not saved.
@@ -124,7 +107,7 @@ const useStyles = makeStyles({
     fontSize: tokens.fontSizeBase400,
     ':focus': { borderBottomColor: tokens.colorBrandStroke1 },
   },
-  toolbar: { flexShrink: 0, display: 'flex', gap: '2px', padding: '6px 20px 0' },
+  toolbar: { padding: '6px 20px 0' },
   // Alone in the pane, the text scrolls inside the card.
   body: { display: 'flex', flexDirection: 'column' },
   scroll: { flexGrow: 1, minHeight: 0, overflowY: 'auto' },
@@ -420,12 +403,7 @@ function DraftEditor({ draft, size, dark, showFrom, ownAddresses, onClosed }: Dr
 
   const editor = useEditor({
     extensions: [
-      StarterKit.configure({
-        heading: false,
-        code: false,
-        codeBlock: false,
-        link: { openOnClick: false, autolink: true, defaultProtocol: 'https' },
-      }),
+      mailTextKit(),
       Picture.configure({
         resolve: (src) => {
           if (!/^cid:/i.test(src)) return undefined;
@@ -668,14 +646,17 @@ function DraftEditor({ draft, size, dark, showFrom, ownAddresses, onClosed }: Dr
   };
 
   // The ribbon reaches the draft through these, always with what the editor has now.
-  const latest = useRef({ insertLink: openLink });
+  const insertSignature = (html: string) => editor?.chain().focus().insertContent(html).run();
+  const latest = useRef({ insertLink: openLink, insertSignature });
   useEffect(() => {
-    latest.current = { insertLink: openLink };
+    latest.current = { insertLink: openLink, insertSignature };
   });
   const [actions] = useState<ComposeActions>(() => ({
+    accountId: draft.accountId,
     attachFiles: () => fileInput.current?.click(),
     insertPictures: () => pictureInput.current?.click(),
     insertLink: () => latest.current.insertLink(),
+    insertSignature: (html) => latest.current.insertSignature(html),
   }));
   useEffect(() => {
     setActiveCompose(actions);
@@ -932,7 +913,7 @@ function DraftEditor({ draft, size, dark, showFrom, ownAddresses, onClosed }: Dr
         onOpen={(attachment, action) => void openAttachment(attachment, action)}
         onRemove={removeAttachment}
       />
-      {editor && <FormatBar editor={editor} />}
+      {editor && <FormatBar editor={editor} className={styles.toolbar} />}
       {size === 'fill' ? (
         <div className={mergeClasses(styles.body, styles.scroll)}>{body}</div>
       ) : (
@@ -977,53 +958,6 @@ function DraftEditor({ draft, size, dark, showFrom, ownAddresses, onClosed }: Dr
       )}
       {dropping === 'attach' && <div className={styles.drop}>{t('compose.dropFiles')}</div>}
       {dropping === 'text' && <div className={styles.dropText} />}
-    </div>
-  );
-}
-
-function FormatBar({ editor }: { editor: Editor }) {
-  const styles = useStyles();
-  const active = useEditorState({
-    editor,
-    selector: ({ editor: current }) => ({
-      bold: current.isActive('bold'),
-      italic: current.isActive('italic'),
-      underline: current.isActive('underline'),
-      bullets: current.isActive('bulletList'),
-      numbers: current.isActive('orderedList'),
-    }),
-  });
-  const button = (label: string, icon: ReactElement, checked: boolean, run: () => void) => (
-    <Tooltip content={label} relationship="label">
-      <ToggleButton
-        size="small"
-        appearance="subtle"
-        icon={icon}
-        checked={checked}
-        // The text keeps its selection when the button is pressed.
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={run}
-      />
-    </Tooltip>
-  );
-  const chain = () => editor.chain().focus();
-  return (
-    <div className={styles.toolbar} role="toolbar" aria-label={t('compose.format')}>
-      {button(t('compose.bold'), <TextBoldRegular />, active.bold, () =>
-        chain().toggleBold().run(),
-      )}
-      {button(t('compose.italic'), <TextItalicRegular />, active.italic, () =>
-        chain().toggleItalic().run(),
-      )}
-      {button(t('compose.underline'), <TextUnderlineRegular />, active.underline, () =>
-        chain().toggleUnderline().run(),
-      )}
-      {button(t('compose.bullets'), <TextBulletListLtrRegular />, active.bullets, () =>
-        chain().toggleBulletList().run(),
-      )}
-      {button(t('compose.numbering'), <TextNumberListLtrRegular />, active.numbers, () =>
-        chain().toggleOrderedList().run(),
-      )}
     </div>
   );
 }

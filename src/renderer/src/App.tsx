@@ -65,6 +65,7 @@ import {
 import { formatSort, parseSort } from './mail/sorting';
 import { PickedPlaceholder, ReadingPane } from './mail/ReadingPane';
 import { SearchResults } from './mail/SearchResults';
+import { SignaturesDialog } from './mail/SignaturesDialog';
 import { useSendNotices } from './mail/SendNotices';
 import { AppBar } from './shell/AppBar';
 import { Ribbon } from './shell/Ribbon';
@@ -157,6 +158,8 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [removing, setRemoving] = useState<Account>();
+  // Open: the account the signature settings start with.
+  const [signaturesFor, setSignaturesFor] = useState<{ accountId: number | undefined }>();
   const setDemo = (demo: boolean) => void window.outlo.session.setDemo(demo);
   const [folderWidth, setFolderWidth] = useState(() => Number(settings.get('folderWidth', '240')));
   const [listWidth, setListWidth] = useState(() => Number(settings.get('listWidth', '360')));
@@ -535,6 +538,11 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
             onNotify={(choice) => settings.set(NOTIFY_SETTING, choice)}
             notifySound={notifySound}
             onNotifySound={(on) => settings.set(NOTIFY_SOUND_SETTING, on ? 'on' : 'off')}
+            onSignatures={
+              mailAccounts.length > 0
+                ? () => setSignaturesFor({ accountId: writingAccountId })
+                : undefined
+            }
             onOpenChange={setSettingsOpen}
           />
         </TitleBar>
@@ -564,6 +572,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
                 conversations={conversations}
                 onConversations={setConversations}
                 compose={compose}
+                onSignatures={(accountId) => setSignaturesFor({ accountId })}
                 moveOpen={moveOpen}
                 onMoveOpenChange={setMoveOpen}
               />
@@ -632,7 +641,12 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
                 {webAccount ? (
                   <WebAccountView
                     account={webAccount}
-                    covered={addingAccount !== false || removing !== undefined || settingsOpen}
+                    covered={
+                      addingAccount !== false ||
+                      removing !== undefined ||
+                      signaturesFor !== undefined ||
+                      settingsOpen
+                    }
                     // Only once Outlook is open, and only where the app is dark: a light app
                     // matches the light Outlook that Microsoft starts with.
                     themeTip={
@@ -737,6 +751,13 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
             }
           }}
           onClose={() => setRemoving(undefined)}
+        />
+      )}
+      {signaturesFor && (
+        <SignaturesDialog
+          accounts={mailAccounts}
+          accountId={signaturesFor.accountId}
+          onClose={() => setSignaturesFor(undefined)}
         />
       )}
       <MessageMenu

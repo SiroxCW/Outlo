@@ -2,13 +2,15 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type {
-  CoreEvent,
-  CoreEvents,
-  CoreRequests,
-  HostRequests,
-  HostServices,
-  TokenResult,
+import {
+  MAX_SIGNATURE_HTML,
+  MAX_SIGNATURE_NAME,
+  type CoreEvent,
+  type CoreEvents,
+  type CoreRequests,
+  type HostRequests,
+  type HostServices,
+  type TokenResult,
 } from '@shared/api';
 import { createEndpointPair } from '@shared/memory-endpoint';
 import { createClient, createServer } from '@shared/rpc';
@@ -491,6 +493,44 @@ describe('core', () => {
     const found = await client.request('messages.search', { query: 'meeting', limit: 5 });
     expect(found.length).toBeGreaterThan(0);
     expect(found.length).toBeLessThanOrEqual(5);
+  });
+
+  it('keeps signatures, announces each change, and starts new mail with the chosen one', async () => {
+    const { client, events, raw, inbox } = await startSeeded();
+    const { accountId } = inbox;
+    const id = (await client.request('signatures.save', {
+      accountId,
+      name: '  Work  ',
+      html: '<p>Alex</p>',
+    }))!;
+    await client.request('signatures.setDefaults', { accountId, forNew: id, forReplies: null });
+    expect(await client.request('signatures.list', undefined)).toEqual([
+      { id, accountId, name: 'Work', html: '<p>Alex</p>', forNew: true, forReplies: false },
+    ]);
+    const draft = (await client.request('drafts.create', { kind: 'new', accountId }))!;
+    expect((await client.request('drafts.open', { id: draft }))!.text).toContain('<p>Alex</p>');
+
+    await client.request('signatures.delete', { id });
+    expect(await client.request('signatures.list', undefined)).toEqual([]);
+    expect(await client.request('signatures.save', { id, accountId, name: 'A', html: '' })).toBe(
+      null,
+    );
+    await settle();
+    expect(events.filter((event) => event.type === 'signatures.changed')).toHaveLength(3);
+
+    const save = (params: Record<string, unknown>) =>
+      raw('signatures.save', { accountId, name: 'A', html: '', ...params });
+    await expect(save({ name: '   ' })).rejects.toThrow('name must not be empty');
+    await expect(save({ name: 'x'.repeat(MAX_SIGNATURE_NAME + 1) })).rejects.toThrow('name');
+    await expect(save({ html: 'x'.repeat(MAX_SIGNATURE_HTML + 1) })).rejects.toThrow('html');
+    await expect(save({ id: 0 })).rejects.toThrow('id');
+    await expect(save({ accountId: 'all' })).rejects.toThrow('accountId');
+    await expect(raw('signatures.delete', { id: -1 })).rejects.toThrow('id');
+    const defaults = (params: Record<string, unknown>) =>
+      raw('signatures.setDefaults', { accountId, forNew: null, forReplies: null, ...params });
+    await expect(defaults({ forNew: undefined })).rejects.toThrow('forNew');
+    await expect(defaults({ forReplies: 'none' })).rejects.toThrow('forReplies');
+    await expect(defaults({ accountId: null })).rejects.toThrow('accountId');
   });
 
   it('suggests people the account wrote with, by the start of their name', async () => {

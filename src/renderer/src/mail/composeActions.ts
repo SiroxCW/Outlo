@@ -3,9 +3,13 @@ import { useSyncExternalStore } from 'react';
 // What the ribbon does with the draft the user writes. Only one draft is written at a time: the
 // editor that opened last, or had the focus last, is the one.
 export interface ComposeActions {
+  // The account the draft is written from.
+  accountId: number;
   attachFiles(): void;
   insertPictures(): void;
   insertLink(): void;
+  // Puts the HTML of a signature in where the cursor is.
+  insertSignature(html: string): void;
 }
 
 let active: ComposeActions | undefined;

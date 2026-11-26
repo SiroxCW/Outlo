@@ -64,6 +64,7 @@ export const en = {
   'web.openSettings': 'Open its settings',
 
   'settings.openLogs': 'Open log folder',
+  'settings.signatures': 'Signatures',
   'settings.title': 'Settings',
   'settings.undoSend': 'Undo send',
   'settings.undoOff': 'Off',
@@ -97,6 +98,9 @@ export const en = {
   'ribbon.link': 'Link',
   'ribbon.illustrations': 'Illustrations',
   'ribbon.pictures': 'Pictures',
+  'ribbon.signature': 'Signature',
+  'ribbon.signatures': 'Signatures...',
+  'ribbon.noSignatures': 'No signatures yet',
   'ribbon.demo': 'Demo',
 
   'add.title': 'Add account',
@@ -136,6 +140,23 @@ export const en = {
   'remove.text':
     'Its mail and its sign-in are deleted from this computer. Nothing changes at your mail provider.',
   'remove.confirm': 'Remove',
+
+  'signatures.title': 'Signatures',
+  'signatures.account': 'Account',
+  'signatures.edit': 'Create and edit signatures',
+  'signatures.pick': 'Signature',
+  'signatures.new': 'New signature',
+  'signatures.name': 'Signature name',
+  'signatures.text': 'Signature text',
+  'signatures.save': 'Save',
+  'signatures.delete': 'Delete',
+  'signatures.dontSave': "Don't save",
+  'signatures.unsaved': 'This signature has changes that are not saved yet.',
+  'signatures.saveFailed': 'The signature could not be saved.',
+  'signatures.defaults': 'Default signatures',
+  'signatures.forNew': 'For new messages',
+  'signatures.forReplies': 'For replies and forwards',
+  'signatures.none': '(No signature)',
 
   'action.cancel': 'Cancel',
   'action.close': 'Close',

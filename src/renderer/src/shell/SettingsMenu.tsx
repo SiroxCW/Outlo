@@ -17,6 +17,7 @@ import {
   ChatMultipleRegular,
   DocumentTextRegular,
   SettingsRegular,
+  SignatureRegular,
   Speaker2Regular,
   WindowRegular,
 } from '@fluentui/react-icons';
@@ -46,6 +47,8 @@ interface SettingsMenuProps {
   onNotify(choice: NotifyChoice): void;
   notifySound: boolean;
   onNotifySound(on: boolean): void;
+  // Undefined while no account has its mail in the app.
+  onSignatures: (() => void) | undefined;
   // The menu opens over the place of a web account, which has to step aside meanwhile.
   onOpenChange(open: boolean): void;
 }
@@ -63,7 +66,7 @@ const NOTIFY_LABELS: Record<NotifyChoice, TextKey> = {
 };
 
 // The settings of the View tab, also reachable while an account in web mode hides the ribbon,
-// how long a sent message can be taken back, and the notifications of new mail.
+// how long a sent message can be taken back, the notifications of new mail, and signatures.
 export function SettingsMenu(props: SettingsMenuProps) {
   const checked = {
     theme: [props.theme],
@@ -142,6 +145,14 @@ export function SettingsMenu(props: SettingsMenuProps) {
           <MenuItemCheckbox name="session" value="demo" icon={<BeakerRegular />}>
             {t('ribbon.demo')}
           </MenuItemCheckbox>
+          {props.onSignatures && (
+            <>
+              <MenuDivider />
+              <MenuItem icon={<SignatureRegular />} onClick={props.onSignatures}>
+                {t('settings.signatures')}
+              </MenuItem>
+            </>
+          )}
           <MenuDivider />
           {/* For bug reports. The log holds no addresses, names or texts of mail. */}
           <MenuItem icon={<DocumentTextRegular />} onClick={() => window.outlo.logs.openFolder()}>

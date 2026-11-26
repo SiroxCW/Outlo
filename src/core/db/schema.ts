@@ -433,4 +433,18 @@ export const MIGRATIONS: string[] = [
       last_at = max(last_at, excluded.last_at);
   END;
   `,
+  // Signatures of an account, as HTML the editor wrote. for_new marks the one a new mail starts
+  // with, for_replies the one of replies and forwards; at most one of each per account.
+  `
+  CREATE TABLE signatures (
+    id INTEGER PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    html TEXT NOT NULL,
+    for_new INTEGER NOT NULL DEFAULT 0 CHECK (for_new IN (0, 1)),
+    for_replies INTEGER NOT NULL DEFAULT 0 CHECK (for_replies IN (0, 1)),
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX signatures_by_account ON signatures(account_id);
+  `,
 ];

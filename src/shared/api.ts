@@ -152,6 +152,20 @@ export const CONTENT_ID = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,99}$/;
 // the provider would not take, or the draft is gone or already being sent.
 export type SendRefusal = 'noRecipients' | 'invalidAddress' | 'attachmentRefused' | 'gone';
 export const MAX_DRAFT_TEXT = 2_000_000;
+
+// A signature of an account. forNew: a new mail starts with it. forReplies: replies and
+// forwards do. Each account has at most one of each.
+export interface Signature {
+  id: number;
+  accountId: number;
+  name: string;
+  html: string;
+  forNew: boolean;
+  forReplies: boolean;
+}
+export const MAX_SIGNATURE_NAME = 100;
+export const MAX_SIGNATURE_HTML = 200_000;
+export const MAX_SIGNATURES = 100;
 // How many seconds a sent message waits before it goes, so the user can undo sending it. The
 // setting "ui.undoSend", as in Outlook up to 10.
 export const UNDO_SEND_SETTING = 'undoSend';
@@ -289,6 +303,20 @@ export type CoreRequests = {
     result: Address[];
   };
 
+  'signatures.list': { params: undefined; result: Signature[] };
+  // Adds a signature, or changes the one with the ID. Answers its ID, or null when the account
+  // or the signature is gone, or the account has as many as it can.
+  'signatures.save': {
+    params: { id?: number; accountId: number; name: string; html: string };
+    result: number | null;
+  };
+  'signatures.delete': { params: { id: number }; result: undefined };
+  // Which signatures new mail and replies of the account start with. Null for none.
+  'signatures.setDefaults': {
+    params: { accountId: number; forNew: number | null; forReplies: number | null };
+    result: undefined;
+  };
+
   'messages.setRead': { params: { ids: number[]; isRead: boolean }; result: undefined };
   'messages.setFlagged': { params: { ids: number[]; isFlagged: boolean }; result: undefined };
   // Moves messages to a folder of their own account.
@@ -352,6 +380,7 @@ export type CoreEvents = {
   'folders.changed': undefined;
   'messages.changed': { folderIds: number[] };
   'settings.changed': undefined;
+  'signatures.changed': undefined;
   'sync.changed': AccountSyncStatus[];
   // The provider refused to send a message. It is a draft again, with the reason.
   'drafts.refused': { id: number };

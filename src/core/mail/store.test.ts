@@ -1,8 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it } from 'vitest';
-import type { ListOptions, MessageFilter, MessageSort } from '@shared/api';
+import {
+  MAX_SIGNATURES,
+  type ListOptions,
+  type MessageFilter,
+  type MessageSort,
+} from '@shared/api';
 import { openDatabase } from '../db/database';
-import { GROUP_KEYS, MailStore, type NewMessage } from './store';
+import { GROUP_KEYS, MailStore, SIGNATURE_GAP, type NewMessage } from './store';
 import { indexStoredTexts, TEXT_INDEX_VERSION } from './text-index';
 
 let db: DatabaseSync;
@@ -848,6 +853,80 @@ describe('all inboxes', () => {
   });
 });
 
+describe('signatures', () => {
+  it('adds, changes and removes signatures, by account and name', () => {
+    const other = store.insertAccount('demo', 'sam@mailbox.example', 'Sam Reed', 1);
+    const work = store.saveSignature({ accountId, name: 'Work', html: '<p>W</p>' }, 7)!;
+    const home = store.saveSignature({ accountId, name: 'home', html: '<p>H</p>' }, 8)!;
+    const sam = store.saveSignature({ accountId: other, name: 'Sam', html: '<p>S</p>' })!;
+    const entry = (id: number, name: string, html: string, owner = accountId) => ({
+      id,
+      accountId: owner,
+      name,
+      html,
+      forNew: false,
+      forReplies: false,
+    });
+    // By name, whether written large or small.
+    expect(store.listSignatures()).toEqual([
+      entry(home, 'home', '<p>H</p>'),
+      entry(work, 'Work', '<p>W</p>'),
+      entry(sam, 'Sam', '<p>S</p>', other),
+    ]);
+
+    expect(store.saveSignature({ id: work, accountId, name: 'Office', html: '<p>W2</p>' })).toBe(
+      work,
+    );
+    // A signature is changed only through its own account.
+    expect(store.saveSignature({ id: sam, accountId, name: 'Taken', html: '' })).toBeNull();
+    expect(store.saveSignature({ id: 999, accountId, name: 'Gone', html: '' })).toBeNull();
+    store.deleteSignature(home);
+    expect(store.listSignatures()).toEqual([
+      entry(work, 'Office', '<p>W2</p>'),
+      entry(sam, 'Sam', '<p>S</p>', other),
+    ]);
+
+    store.removeAccount(other);
+    expect(store.listSignatures().map((signature) => signature.id)).toEqual([work]);
+  });
+
+  it('keeps one signature for new mail and one for replies per account', () => {
+    const other = store.insertAccount('demo', 'sam@mailbox.example', 'Sam Reed', 1);
+    const first = store.saveSignature({ accountId, name: 'A', html: '' })!;
+    const second = store.saveSignature({ accountId, name: 'B', html: '' })!;
+    const sam = store.saveSignature({ accountId: other, name: 'C', html: '' })!;
+    store.setSignatureDefaults(other, sam, sam);
+    const defaults = () =>
+      store.listSignatures().map(({ id, forNew, forReplies }) => ({ id, forNew, forReplies }));
+
+    store.setSignatureDefaults(accountId, first, first);
+    store.setSignatureDefaults(accountId, second, first);
+    expect(defaults()).toEqual([
+      { id: first, forNew: false, forReplies: true },
+      { id: second, forNew: true, forReplies: false },
+      { id: sam, forNew: true, forReplies: true },
+    ]);
+    // Another account's signature counts as none.
+    store.setSignatureDefaults(accountId, null, sam);
+    expect(defaults()).toEqual([
+      { id: first, forNew: false, forReplies: false },
+      { id: second, forNew: false, forReplies: false },
+      { id: sam, forNew: true, forReplies: true },
+    ]);
+  });
+
+  it('refuses signatures for accounts in web mode, gone ones, and beyond the most', () => {
+    const web = store.insertAccount('web', 'sam@mailbox.example', 'Sam Reed', 1);
+    expect(store.saveSignature({ accountId: web, name: 'A', html: '' })).toBeNull();
+    expect(store.saveSignature({ accountId: 999, name: 'A', html: '' })).toBeNull();
+    for (let index = 0; index < MAX_SIGNATURES; index++) {
+      expect(store.saveSignature({ accountId, name: `S${index}`, html: '' })).not.toBeNull();
+    }
+    expect(store.saveSignature({ accountId, name: 'One more', html: '' })).toBeNull();
+    expect(store.listSignatures()).toHaveLength(MAX_SIGNATURES);
+  });
+});
+
 describe('drafts', () => {
   let drafts: number;
   const anna = { name: 'Anna Berg', address: 'anna.berg@bluepeak.example' };
@@ -925,6 +1004,31 @@ describe('drafts', () => {
       conversation: { size: 2, hasDraft: true, senders: [anna] },
     });
     expect(store.closeDraft(id).sort()).toEqual([inbox, drafts].sort());
+  });
+
+  it('starts with the signature the account chose for new mail or for replies', () => {
+    const plain = store.saveSignature({ accountId, name: 'Plain', html: '<p>Alex</p>' })!;
+    const long = store.saveSignature({ accountId, name: 'Long', html: '<p>Alex Morgan</p>' })!;
+    store.setSignatureDefaults(accountId, plain, long);
+    const source = add({ from: anna });
+
+    const fresh = store.createDraft({ kind: 'new', accountId })!.id;
+    expect(store.getDraft(fresh)!.text).toBe(`${SIGNATURE_GAP}<p>Alex</p>`);
+    expect(store.getMessage(fresh)).toMatchObject({ preview: 'Alex' });
+    expect(store.getMessage(fresh)!.body!.content).toContain('<p style="margin: 0">Alex</p>');
+    for (const kind of ['reply', 'replyAll', 'forward'] as const) {
+      const { id } = store.createDraft({ kind, messageId: source })!;
+      expect(store.getDraft(id)!.text).toBe(`${SIGNATURE_GAP}<p>Alex Morgan</p>`);
+      store.closeDraft(id);
+    }
+    // Nobody wrote in it, so it goes all the same.
+    expect(store.closeDraft(fresh)).toEqual([drafts]);
+    expect(store.getDraft(fresh)).toBeNull();
+
+    store.setSignatureDefaults(accountId, null, plain);
+    expect(store.getDraft(store.createDraft({ kind: 'new', accountId })!.id)!.text).toBe('');
+    const reply = store.createDraft({ kind: 'reply', messageId: source })!.id;
+    expect(store.getDraft(reply)!.text).toBe(`${SIGNATURE_GAP}<p>Alex</p>`);
   });
 
   it('stores a new version only when something changed', () => {

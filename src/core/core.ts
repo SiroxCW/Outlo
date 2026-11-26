@@ -10,6 +10,8 @@ import {
   MAX_PAGE_SIZE,
   MAX_PICTURE_SIZE,
   MAX_RECIPIENTS,
+  MAX_SIGNATURE_HTML,
+  MAX_SIGNATURE_NAME,
   MAX_SUGGESTIONS,
   MAX_TIME_BOUNDARIES,
   MAX_UNDO_SEND,
@@ -248,6 +250,41 @@ export function createCore(options: CoreOptions) {
           check.text(input.query, 'query', 200),
           check.integer(input.limit, 'limit', 1, MAX_SUGGESTIONS),
         );
+      },
+
+      'signatures.list': () => store.listSignatures(),
+
+      'signatures.save': (params) => {
+        const input = check.record(params, 'params');
+        const name = check.text(input.name, 'name', MAX_SIGNATURE_NAME).trim();
+        if (name === '') throw new Error('name must not be empty');
+        const id = store.saveSignature({
+          id: input.id === undefined ? undefined : check.id(input.id, 'id'),
+          accountId: check.id(input.accountId, 'accountId'),
+          name,
+          html: check.text(input.html, 'html', MAX_SIGNATURE_HTML),
+        });
+        if (id !== null) server.emit('signatures.changed', undefined);
+        return id;
+      },
+
+      'signatures.delete': (params) => {
+        store.deleteSignature(check.id(check.record(params, 'params').id, 'id'));
+        server.emit('signatures.changed', undefined);
+        return undefined;
+      },
+
+      'signatures.setDefaults': (params) => {
+        const input = check.record(params, 'params');
+        const optional = (value: unknown, name: string) =>
+          value === null ? null : check.id(value, name);
+        store.setSignatureDefaults(
+          check.id(input.accountId, 'accountId'),
+          optional(input.forNew, 'forNew'),
+          optional(input.forReplies, 'forReplies'),
+        );
+        server.emit('signatures.changed', undefined);
+        return undefined;
       },
 
       'messages.setRead': (params) => {

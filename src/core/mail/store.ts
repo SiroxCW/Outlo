@@ -23,9 +23,10 @@ import type {
   MessageSummary,
   NewFile,
   ResponseKind,
+  Signature,
   SortField,
 } from '@shared/api';
-import { MAX_CONVERSATION_SIZE, PICTURE_TYPES } from '@shared/api';
+import { MAX_CONVERSATION_SIZE, MAX_SIGNATURES, PICTURE_TYPES } from '@shared/api';
 import { transaction, type Database } from '../db/database';
 import type { RemoteMessage } from '../graph/mapping';
 import {
@@ -63,6 +64,9 @@ const NO_REPLY = `(substr(address, 1, instr(address, '@') - 1) GLOB 'no*reply*'
   OR substr(address, 1, instr(address, '@') - 1) GLOB 'do*not*reply*'
   OR substr(address, 1, instr(address, '@') - 1) IN ('mailer-daemon', 'postmaster'))`;
 const MONTH = 30 * 24 * 60 * 60 * 1000;
+
+// Above a signature in a new draft: the line to write on and an empty one, as in Outlook.
+export const SIGNATURE_GAP = '<p></p><p></p>';
 
 // A draft that does not wait in the Outbox to be sent.
 const IS_DRAFT = `(m.is_draft = 1 AND NOT EXISTS (SELECT 1 FROM drafts d
@@ -1082,13 +1086,20 @@ export class MailStore {
       quote = buildQuote(source, source.body, source.preview);
       sourceRemoteId = this.getRemoteMessage(source.id)?.remoteId ?? null;
     }
+    // The text starts with the signature the account chose, below an empty line to write on.
+    // Untouched, the draft still goes when it is closed.
+    const signature = this.sql(
+      `SELECT html FROM signatures WHERE account_id = ?
+         AND ${request.kind === 'new' ? 'for_new' : 'for_replies'} = 1 LIMIT 1`,
+    ).get(accountId);
+    const text = signature ? SIGNATURE_GAP + (signature.html as string) : '';
     return this.transaction(() => {
       const id = this.insertMessage({
         accountId,
         folderId: folder.id as number,
         threadId: source?.threadId ?? null,
         subject,
-        preview: draftPreview('', quote),
+        preview: draftPreview(text, quote),
         from: { name: account.displayName, address: account.email },
         ...recipients,
         receivedAt: now,
@@ -1105,10 +1116,10 @@ export class MailStore {
         id,
       );
       this.sql(
-        `INSERT INTO drafts (message_id, kind, source_id, source_remote_id, quote)
-         VALUES (?, ?, ?, ?, ?)`,
-      ).run(id, request.kind, source?.id ?? null, sourceRemoteId, quote);
-      this.writeDraftBody(id, '', quote);
+        `INSERT INTO drafts (message_id, kind, source_id, source_remote_id, text, quote)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(id, request.kind, source?.id ?? null, sourceRemoteId, text, quote);
+      this.writeDraftBody(id, text, quote);
       // A forward takes the files along. The provider adds them when it makes the draft.
       if (source && request.kind === 'forward') {
         this.sql(
@@ -1985,6 +1996,62 @@ export class MailStore {
     this.sql(
       'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value',
     ).run(key, value);
+  }
+
+  listSignatures(): Signature[] {
+    return this.sql(
+      `SELECT s.* FROM signatures s JOIN accounts a ON a.id = s.account_id
+       ORDER BY a.sort_order, a.id, lower(s.name), s.id`,
+    )
+      .all()
+      .map((row) => ({
+        id: row.id as number,
+        accountId: row.account_id as number,
+        name: row.name as string,
+        html: row.html as string,
+        forNew: row.for_new === 1,
+        forReplies: row.for_replies === 1,
+      }));
+  }
+
+  // Adds a signature, or changes the one with the ID. Null when the account or the signature is
+  // gone, or the account has as many as it may. Accounts in web mode have the signatures of
+  // Outlook on the web.
+  saveSignature(
+    signature: { id?: number; accountId: number; name: string; html: string },
+    now = Date.now(),
+  ): number | null {
+    const { id, accountId, name, html } = signature;
+    return this.transaction(() => {
+      if (id !== undefined) {
+        const row = this.sql(
+          'UPDATE signatures SET name = ?, html = ? WHERE id = ? AND account_id = ? RETURNING id',
+        ).get(name, html, id, accountId);
+        return row ? id : null;
+      }
+      const provider = this.getAccount(accountId)?.provider;
+      if (provider === undefined || provider === 'web') return null;
+      const { count } = this.sql(
+        'SELECT count(*) AS count FROM signatures WHERE account_id = ?',
+      ).get(accountId)!;
+      if ((count as number) >= MAX_SIGNATURES) return null;
+      const result = this.sql(
+        'INSERT INTO signatures (account_id, name, html, created_at) VALUES (?, ?, ?, ?)',
+      ).run(accountId, name, html, now);
+      return Number(result.lastInsertRowid);
+    });
+  }
+
+  deleteSignature(id: number): void {
+    this.sql('DELETE FROM signatures WHERE id = ?').run(id);
+  }
+
+  // Which signatures new mail and replies of the account start with. Null, or the ID of another
+  // account's signature, for none.
+  setSignatureDefaults(accountId: number, forNew: number | null, forReplies: number | null): void {
+    this.sql(
+      'UPDATE signatures SET for_new = id IS ?, for_replies = id IS ? WHERE account_id = ?',
+    ).run(forNew, forReplies, accountId);
   }
 
   // Puts the words of a stored text into the search index, in place of what was there. The
