@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import type { DesktopNotice, MessageSummary, NotifyChoice } from '@shared/api';
+import type { Account, DesktopNotice, MessageSummary, NotifyChoice } from '@shared/api';
 import { t } from '../i18n';
 import { playChime } from './chime';
 
@@ -41,6 +41,12 @@ export function noticesFor(messages: MessageSummary[], choice: NotifyChoice): De
   }));
 }
 
+// Outlook on the web only tells that there is new mail, not what, so the notice names the
+// account. A click opens it.
+export function webNoticeFor(account: Account): DesktopNotice {
+  return { title: t('notify.web'), body: account.email, target: { accountId: account.id } };
+}
+
 // Announces new mail on the desktop, with the chime unless the desktop is set not to disturb.
 export function useNewMailNotices(choice: NotifyChoice, sound: boolean): void {
   const chosen = useRef({ choice, sound });
@@ -50,21 +56,33 @@ export function useNewMailNotices(choice: NotifyChoice, sound: boolean): void {
   useEffect(() => {
     let gathered: MessageSummary[] = [];
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const announce = async () => {
-      timer = undefined;
-      const notices = noticesFor(gathered, chosen.current.choice);
-      gathered = [];
+    const show = async (notices: DesktopNotice[]) => {
       if (notices.length === 0) return;
       const { quiet } = await window.outlo.notifications.show(notices);
       if (chosen.current.sound && !quiet) playChime();
+    };
+    const announce = () => {
+      timer = undefined;
+      const notices = noticesFor(gathered, chosen.current.choice);
+      gathered = [];
+      return show(notices);
     };
     const stop = window.outlo.subscribe((event) => {
       if (event.type !== 'mail.arrived') return;
       gathered.push(...event.payload.messages);
       timer ??= setTimeout(() => void announce(), GATHER_MS);
     });
+    // Focused and Other cannot be told apart there, so both choices announce it.
+    const announceWeb = async (accountId: number) => {
+      if (chosen.current.choice === 'off') return;
+      const accounts = await window.outlo.request('accounts.list', undefined);
+      const account = accounts.find((entry) => entry.id === accountId && entry.provider === 'web');
+      if (account) await show([webNoticeFor(account)]);
+    };
+    const stopWeb = window.outlo.web.onNewMail((accountId) => void announceWeb(accountId));
     return () => {
       stop();
+      stopWeb();
       clearTimeout(timer);
     };
   }, []);

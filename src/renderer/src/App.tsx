@@ -417,9 +417,19 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
   const notifySound = settings.get(NOTIFY_SOUND_SETTING, 'on') === 'on';
   useNewMailNotices(notify, notifySound);
   // A click on a notice opens its message in its folder, or the inbox of its account. All
-  // inboxes stay open when they are, as new mail shows there too.
+  // inboxes stay open when they are, as new mail shows there too. A notice of Outlook on the
+  // web opens its account.
   useEffect(() => {
     const open = async (target: NoticeTarget) => {
+      if ('accountId' in target) {
+        const accounts = await window.outlo.request('accounts.list', undefined);
+        const account = accounts.find((entry) => entry.id === target.accountId);
+        if (account?.provider === 'web') {
+          setChosenWebAccountId(account.id);
+          setSearch('');
+          return;
+        }
+      }
       const opened =
         'messageId' in target
           ? await window.outlo.request('messages.get', { id: target.messageId })
@@ -473,6 +483,10 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
       : (webAccounts.find((entry) => entry.id === chosenWebAccountId) ??
         (folders.length === 0 ? webAccounts[0] : undefined));
   const noAccounts = !session.demo && mailboxes?.accounts.length === 0;
+  // Outlook on the web runs in the background while notifications are on, to tell of new mail.
+  const webAccountIds = webAccounts.map((entry) => entry.id).join();
+  const notifyOn = notify !== 'off';
+  useEffect(() => window.outlo.web.setNotifications(notifyOn), [notifyOn, webAccountIds]);
 
   // The keys of Outlook. The title bar handles search and refresh, the editor Send and Link.
   const list = useRef<ListCommands>(null);

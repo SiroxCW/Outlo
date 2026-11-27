@@ -510,6 +510,10 @@ export interface WebBridge {
   snapshot(accountId: number): Promise<string | null>;
   // Called when an account in web mode moves to another module, also from inside the page.
   onModule(listener: (accountId: number, module: WebModule) => void): () => void;
+  // Whether new mail in Outlook on the web is announced. On loads all accounts in web mode in
+  // the background, so their pages run and tell of new mail through onNewMail.
+  setNotifications(on: boolean): void;
+  onNewMail(listener: (accountId: number) => void): () => void;
 }
 
 export interface SessionInfo {
@@ -591,6 +595,9 @@ export const WEB_RELOAD = 'web:reload';
 export const WEB_OPEN = 'web:open';
 export const WEB_SNAPSHOT = 'web:snapshot';
 export const WEB_MODULE = 'web:module';
+export const WEB_NOTIFICATIONS = 'web:notifications';
+export const WEB_BADGE = 'web:badge';
+export const WEB_NEW_MAIL = 'web:new-mail';
 export const SESSION_GET_INFO = 'session:get-info';
 export const SESSION_SET_DEMO = 'session:set-demo';
 export const SESSION_DELETE_ALL_DATA = 'session:delete-all-data';

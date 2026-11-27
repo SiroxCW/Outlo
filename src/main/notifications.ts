@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process';
-import { BrowserWindow, ipcMain, Notification } from 'electron';
+import { ipcMain, Notification } from 'electron';
 import { NOTIFY_OPEN, NOTIFY_SHOW, type NoticeTarget } from '@shared/api';
 import icon from '../../resources/icons/256x256.png?asset';
 import { bannersOff, escapeMarkup, isInhibited, readNotices } from './notices';
-import { isRendererUrl, isTrustedSender } from './renderer-site';
+import { appWindow, isTrustedSender } from './renderer-site';
 
 // A notice JavaScript no longer knows about loses its clicks. They are kept until closed.
 const showing = new Set<Notification>();
@@ -43,9 +43,7 @@ async function doNotDisturb(): Promise<boolean> {
 
 // A click brings the window of the app to the front and tells it what to open.
 function open(target: NoticeTarget): void {
-  const window = BrowserWindow.getAllWindows().find(
-    (entry) => !entry.isDestroyed() && isRendererUrl(entry.webContents.getURL()),
-  );
+  const window = appWindow();
   if (!window) return;
   if (window.isMinimized()) window.restore();
   window.show();

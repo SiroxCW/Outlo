@@ -78,6 +78,7 @@ export const en = {
   'settings.notifySound': 'Play a sound',
   'notify.many': '{count} new messages',
   'notify.unknownSender': 'Unknown sender',
+  'notify.web': 'New mail',
   'sending.sending': 'Sending...',
   'sending.undo': 'Undo',
   'sending.tooLate': 'Too late to undo. The message is on its way.',

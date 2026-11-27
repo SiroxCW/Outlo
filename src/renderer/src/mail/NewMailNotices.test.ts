@@ -2,8 +2,14 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CoreEvent, DesktopNotice, MessageSummary, NotifyChoice } from '@shared/api';
-import { GATHER_MS, MAX_SINGLE_NOTICES, noticesFor, useNewMailNotices } from './NewMailNotices';
+import type { Account, CoreEvent, DesktopNotice, MessageSummary, NotifyChoice } from '@shared/api';
+import {
+  GATHER_MS,
+  MAX_SINGLE_NOTICES,
+  noticesFor,
+  useNewMailNotices,
+  webNoticeFor,
+} from './NewMailNotices';
 
 const chime = vi.hoisted(() => ({ played: 0 }));
 vi.mock('./chime', () => ({ playChime: () => chime.played++ }));
@@ -95,9 +101,31 @@ describe('notices for new mail', () => {
   });
 });
 
+describe('notices for Outlook on the web', () => {
+  it('names the account, as Outlook does not tell what came, and opens it', () => {
+    const account: Account = {
+      id: 4,
+      provider: 'web',
+      email: 'ada@outlook.com',
+      displayName: 'Ada',
+    };
+    expect(webNoticeFor(account)).toEqual({
+      title: 'New mail',
+      body: 'ada@outlook.com',
+      target: { accountId: 4 },
+    });
+  });
+});
+
+const ACCOUNTS: Account[] = [
+  { id: 1, provider: 'graph', email: 'mail@x.example', displayName: 'Mail' },
+  { id: 2, provider: 'web', email: 'web@x.example', displayName: 'Web' },
+];
+
 describe('the hook', () => {
   let root: Root | undefined;
   let listener: ((event: CoreEvent) => void) | undefined;
+  let webListener: ((accountId: number) => void) | undefined;
   let quiet = false;
   const show = vi.fn<(notices: DesktopNotice[]) => Promise<{ quiet: boolean }>>(async () => ({
     quiet,
@@ -114,6 +142,13 @@ describe('the hook', () => {
         return () => (listener = undefined);
       },
       notifications: { show, onOpen: () => () => {} },
+      request: async (method: string) => (method === 'accounts.list' ? ACCOUNTS : undefined),
+      web: {
+        onNewMail: (next: (accountId: number) => void) => {
+          webListener = next;
+          return () => (webListener = undefined);
+        },
+      },
     } as unknown as typeof window.outlo;
   });
   afterEach(() => {
@@ -178,6 +213,34 @@ describe('the hook', () => {
     expect(chime.played).toBe(0);
   });
 
+  it('announces new mail of Outlook on the web for both choices, with the chime', async () => {
+    render('focused', true);
+    webListener!(2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(show.mock.calls).toEqual([
+      [[{ title: 'New mail', body: 'web@x.example', target: { accountId: 2 } }]],
+    ]);
+    expect(chime.played).toBe(1);
+
+    render('all', false);
+    webListener!(2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(show).toHaveBeenCalledTimes(2);
+    expect(chime.played).toBe(1);
+  });
+
+  it('announces nothing of Outlook on the web when off, or for an account not in web mode', async () => {
+    render('off', true);
+    webListener!(2);
+    await vi.advanceTimersByTimeAsync(0);
+    render('all', true);
+    webListener!(1);
+    webListener!(99);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(show).not.toHaveBeenCalled();
+    expect(chime.played).toBe(0);
+  });
+
   it('stops listening when it is gone', async () => {
     render('all', true);
     arrive(mail());
@@ -186,5 +249,6 @@ describe('the hook', () => {
     await vi.advanceTimersByTimeAsync(GATHER_MS);
     expect(show).not.toHaveBeenCalled();
     expect(listener).toBeUndefined();
+    expect(webListener).toBeUndefined();
   });
 });

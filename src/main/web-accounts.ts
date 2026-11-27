@@ -17,6 +17,9 @@ import {
   ACCOUNTS_ADD_WEB,
   WEB_HIDE,
   WEB_MODULE,
+  WEB_BADGE,
+  WEB_NEW_MAIL,
+  WEB_NOTIFICATIONS,
   WEB_OPEN,
   WEB_RELOAD,
   WEB_SHOW,
@@ -29,7 +32,8 @@ import {
 import { isSafeExternalUrl } from '@shared/links';
 import { createLog } from '@shared/log';
 import { isDemoSession, requestCore } from './core-process';
-import { isTrustedSender } from './renderer-site';
+import { appWindow, isTrustedSender } from './renderer-site';
+import { isBadge, NO_BADGE, readBadge, type BadgeState } from './web-badge';
 import {
   classifyWebUrl,
   hostOf,
@@ -45,13 +49,15 @@ import {
 
 // An account in web mode shows Outlook on the web in a view of its own. Each account has its
 // own session, so two accounts stay signed in side by side and none sees the cookies of another.
-// The view has no preload script: the page cannot reach anything of the app.
+// The preload of the view only tells when Outlook marks new mail on its badge. The page
+// reaches nothing else of the app.
 interface WebAccount {
   accountId: number;
   session: Session;
   view: WebContentsView | undefined;
   email: string;
   kind: WebAccountKind;
+  badge: BadgeState;
 }
 
 // The key of an account is its ID at the provider in the database: the kind of account, then a
@@ -61,6 +67,8 @@ const kindOf = (key: string): WebAccountKind => (key.startsWith('personal-') ? '
 const accounts = new Map<string, WebAccount>();
 const bySession = new WeakMap<Session, WebAccount>();
 let shown: { account: WebAccount; window: BrowserWindow } | undefined;
+// Whether new mail of Outlook on the web is announced, as the app's notifications are on or off.
+let notifying = false;
 
 const log = createLog('web');
 
@@ -102,10 +110,11 @@ function prepare(key: string, accountId: number, email: string): WebAccount {
 
   const webSession = session.fromPartition(`persist:web-${key}`);
   webSession.setUserAgent(plainUserAgent(webSession.getUserAgent()));
-  // Outlook may show notifications and write to the clipboard. Nothing else is granted.
+  // Outlook may show notifications while the app's are on, and write to the clipboard.
+  // Nothing else is granted.
   const granted = (origin: string, permission: string) =>
     classifyWebUrl(origin) === 'outlook' &&
-    (permission === 'notifications' || permission === 'clipboard-sanitized-write');
+    ((permission === 'notifications' && notifying) || permission === 'clipboard-sanitized-write');
   webSession.setPermissionRequestHandler((contents, permission, callback) =>
     callback(granted(contents.getURL(), permission)),
   );
@@ -113,7 +122,14 @@ function prepare(key: string, accountId: number, email: string): WebAccount {
     granted(origin, permission),
   );
 
-  account = { accountId, session: webSession, view: undefined, email, kind: kindOf(key) };
+  account = {
+    accountId,
+    session: webSession,
+    view: undefined,
+    email,
+    kind: kindOf(key),
+    badge: NO_BADGE,
+  };
   accounts.set(key, account);
   bySession.set(webSession, account);
   return account;
@@ -274,6 +290,7 @@ function createView(account: WebAccount): WebContentsView {
   const view = new WebContentsView({
     webPreferences: {
       session: account.session,
+      preload: join(__dirname, '../preload/web.js'),
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
@@ -306,6 +323,17 @@ function hide(): void {
   const { account, window } = shown;
   shown = undefined;
   if (account.view && !window.isDestroyed()) window.contentView.removeChildView(account.view);
+}
+
+// Loads the pages of all accounts in web mode, so Outlook runs and marks new mail. Each stays
+// out of sight until it is opened.
+async function loadAll(): Promise<void> {
+  const stored = await requestCore('accounts.listRemote', { provider: 'web' });
+  if (!notifying || isDemoSession()) return;
+  for (const entry of stored) {
+    const account = prepare(entry.remoteId, entry.id, entry.email);
+    account.view ??= createView(account);
+  }
 }
 
 async function findAccount(accountId: number): Promise<[string, WebAccount] | undefined> {
@@ -431,6 +459,28 @@ export function handleWebAccountRequests(): void {
         height: Math.round(bounds.height),
       });
     });
+  });
+
+  ipcMain.on(WEB_NOTIFICATIONS, (event, on: unknown) => {
+    if (!isTrustedSender(event) || typeof on !== 'boolean') return;
+    if (notifying !== on) log.info('Notices of Outlook on the web', { on });
+    notifying = on;
+    if (on) loadAll().catch((error) => log.warn('Web accounts could not be loaded', {}, error));
+  });
+
+  // Sent by the preload of a view when Outlook sets its badge. The window announces new mail.
+  ipcMain.on(WEB_BADGE, (event, badge: unknown) => {
+    const account = bySession.get(event.sender.session);
+    if (account?.view?.webContents !== event.sender || !isBadge(badge)) return;
+    if (classifyWebUrl(event.sender.getURL()) !== 'outlook') return;
+    const read = readBadge(account.badge, badge, Date.now());
+    account.badge = read.state;
+    log.info('Badge of Outlook on the web', {
+      account: account.accountId,
+      badge: badge ?? 'dot',
+      newMail: read.newMail,
+    });
+    if (read.newMail && notifying) appWindow()?.webContents.send(WEB_NEW_MAIL, account.accountId);
   });
 
   ipcMain.on(WEB_HIDE, (event) => {

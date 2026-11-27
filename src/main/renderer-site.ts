@@ -1,4 +1,4 @@
-import { app, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
 import { APP_URL, isSameSite } from './urls';
 
 const devServerUrl = app.isPackaged ? undefined : process.env.ELECTRON_RENDERER_URL;
@@ -9,6 +9,13 @@ export const isDevServer = devServerUrl !== undefined;
 
 export function isRendererUrl(url: string): boolean {
   return isSameSite(url, rendererUrl);
+}
+
+// The window of the app, the one that shows the UI.
+export function appWindow(): BrowserWindow | undefined {
+  return BrowserWindow.getAllWindows().find(
+    (entry) => !entry.isDestroyed() && isRendererUrl(entry.webContents.getURL()),
+  );
 }
 
 // True when a message comes from the top frame of our own UI, not from a frame inside it.

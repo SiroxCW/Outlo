@@ -16,6 +16,8 @@ import {
   SESSION_SET_DEMO,
   WEB_HIDE,
   WEB_MODULE,
+  WEB_NEW_MAIL,
+  WEB_NOTIFICATIONS,
   WEB_OPEN,
   WEB_RELOAD,
   WEB_SHOW,
@@ -77,6 +79,12 @@ const bridge: OutloBridge = {
     reload: (accountId) => ipcRenderer.send(WEB_RELOAD, accountId),
     open: (accountId, page) => ipcRenderer.send(WEB_OPEN, accountId, page),
     snapshot: (accountId) => ipcRenderer.invoke(WEB_SNAPSHOT, accountId),
+    setNotifications: (on) => ipcRenderer.send(WEB_NOTIFICATIONS, on),
+    onNewMail: (listener) => {
+      const handler = (_event: unknown, accountId: number) => listener(accountId);
+      ipcRenderer.on(WEB_NEW_MAIL, handler);
+      return () => void ipcRenderer.removeListener(WEB_NEW_MAIL, handler);
+    },
     onModule: (listener) => {
       const handler = (_event: unknown, accountId: number, module: WebModule) =>
         listener(accountId, module);
