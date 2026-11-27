@@ -340,6 +340,33 @@ export function closeWebAccounts(): void {
   }
 }
 
+// Forgets all accounts in web mode, also those not opened since the start: their sessions are
+// emptied, and their folders go at the next start.
+export async function forgetAllWebAccounts(): Promise<void> {
+  closeWebAccounts();
+  const opened = [...accounts.keys()].map((key) => `web-${key}`);
+  for (const name of new Set([...opened, ...partitionNames()])) {
+    const webSession = session.fromPartition(`persist:${name}`);
+    await webSession.clearStorageData();
+    await webSession.clearCache();
+    await webSession.clearAuthCache();
+  }
+  accounts.clear();
+  allowedHostsCache = undefined;
+  rmSync(hostsFile(), { force: true });
+}
+
+const partitionsDirectory = () => join(app.getPath('userData'), 'Partitions');
+
+// The folders of web sessions. None is the normal case: then the folder does not exist.
+function partitionNames(): string[] {
+  try {
+    return readdirSync(partitionsDirectory()).filter((name) => name.startsWith('web-'));
+  } catch {
+    return [];
+  }
+}
+
 // Removing an account empties its session, but the folder of the session stays behind until
 // the app is closed. Folders that belong to no account are deleted at the next start.
 async function removeLeftovers(): Promise<void> {
@@ -347,16 +374,13 @@ async function removeLeftovers(): Promise<void> {
   if (isDemoSession()) return;
   const stored = await requestCore('accounts.listRemote', { provider: 'web' });
   const known = new Set(stored.map((entry) => `web-${entry.remoteId}`));
-  const directory = join(app.getPath('userData'), 'Partitions');
-  for (const name of readdirSync(directory)) {
-    if (name.startsWith('web-') && !known.has(name)) {
-      rmSync(join(directory, name), { recursive: true, force: true });
-    }
+  for (const name of partitionNames()) {
+    if (!known.has(name))
+      rmSync(join(partitionsDirectory(), name), { recursive: true, force: true });
   }
 }
 
 export function handleWebAccountRequests(): void {
-  // Nothing to clean up is the normal case: then the folder does not exist.
   removeLeftovers().catch(() => undefined);
 
   const addWeb = async (

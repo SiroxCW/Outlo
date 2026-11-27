@@ -528,6 +528,9 @@ export interface SessionBridge {
   getInfo(): Promise<SessionInfo>;
   // Switches between the demo and the real data. The window reloads.
   setDemo(demo: boolean): Promise<void>;
+  // Deletes everything the app keeps on this computer and starts without accounts. The window
+  // reloads.
+  deleteAllData(): Promise<void>;
 }
 
 export type TitleBarStyle = 'custom' | 'native';
@@ -590,6 +593,7 @@ export const WEB_SNAPSHOT = 'web:snapshot';
 export const WEB_MODULE = 'web:module';
 export const SESSION_GET_INFO = 'session:get-info';
 export const SESSION_SET_DEMO = 'session:set-demo';
+export const SESSION_DELETE_ALL_DATA = 'session:delete-all-data';
 export const LOGS_OPEN_FOLDER = 'logs:open-folder';
 export const NOTIFY_SHOW = 'notify:show';
 export const NOTIFY_OPEN = 'notify:open';

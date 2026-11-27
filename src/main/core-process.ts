@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   app,
@@ -24,16 +24,18 @@ let demo = false;
 let quitting = false;
 
 // The demo and the real mail live in two databases, so they can never mix.
+const databaseOf = (inDemo: boolean) =>
+  join(app.getPath('userData'), inDemo ? 'demo.db' : 'mail.db');
+
 function fork(): void {
-  const dataDirectory = app.getPath('userData');
-  mkdirSync(dataDirectory, { recursive: true });
+  mkdirSync(app.getPath('userData'), { recursive: true });
   const child = utilityProcess.fork(corePath, [], {
     serviceName: 'Outlo Mail Core',
     // Its output carries its log lines, which the main process writes to the log file.
     stdio: 'pipe',
     env: {
       ...process.env,
-      OUTLO_DATABASE: join(dataDirectory, demo ? 'demo.db' : 'mail.db'),
+      OUTLO_DATABASE: databaseOf(demo),
       OUTLO_DEMO: demo ? '1' : '0',
     },
   });
@@ -91,21 +93,44 @@ export function isDemoSession(): boolean {
   return demo;
 }
 
-// Stops the core and starts it again on the other database. The windows reload to reconnect.
-export async function setDemoSession(next: boolean): Promise<void> {
-  if (next === demo) return;
+async function stop(): Promise<void> {
   const old = core;
   core = undefined;
   host = undefined;
-  if (old) {
-    await new Promise<void>((resolve) => {
-      old.once('exit', () => resolve());
-      old.kill();
-    });
-  }
-  demo = next;
+  if (!old) return;
+  await new Promise<void>((resolve) => {
+    old.once('exit', () => resolve());
+    old.kill();
+  });
+}
+
+// Starts the core again on the given database. The windows reload to reconnect.
+function restart(nextDemo: boolean): void {
+  demo = nextDemo;
   fork();
   for (const window of BrowserWindow.getAllWindows()) window.webContents.reload();
+}
+
+// Stops the core and starts it again on the other database.
+export async function setDemoSession(next: boolean): Promise<void> {
+  if (next === demo) return;
+  await stop();
+  restart(next);
+}
+
+// Stops the core, deletes both databases and runs clear meanwhile, then starts afresh on an
+// empty database of real mail.
+export async function resetCore(clear: () => Promise<void>): Promise<void> {
+  await stop();
+  try {
+    for (const database of [databaseOf(false), databaseOf(true)]) {
+      for (const suffix of ['', '-wal', '-shm', '-journal'])
+        rmSync(database + suffix, { force: true });
+    }
+    await clear();
+  } finally {
+    restart(false);
+  }
 }
 
 export function requestCore<Method extends keyof HostRequests & string>(

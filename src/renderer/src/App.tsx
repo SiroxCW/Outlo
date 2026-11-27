@@ -29,6 +29,7 @@ import {
   type WebModule,
 } from '@shared/api';
 import { AddAccountDialog } from './accounts/AddAccountDialog';
+import { DeleteDataDialog } from './accounts/DeleteDataDialog';
 import { RemoveAccountDialog } from './accounts/RemoveAccountDialog';
 import { WebAccountView } from './accounts/WebAccountView';
 import { Welcome } from './accounts/Welcome';
@@ -160,6 +161,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
   const [removing, setRemoving] = useState<Account>();
   // Open: the account the signature settings start with.
   const [signaturesFor, setSignaturesFor] = useState<{ accountId: number | undefined }>();
+  const [deletingData, setDeletingData] = useState(false);
   const setDemo = (demo: boolean) => void window.outlo.session.setDemo(demo);
   const [folderWidth, setFolderWidth] = useState(() => Number(settings.get('folderWidth', '240')));
   const [listWidth, setListWidth] = useState(() => Number(settings.get('listWidth', '360')));
@@ -543,6 +545,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
                 ? () => setSignaturesFor({ accountId: writingAccountId })
                 : undefined
             }
+            onDeleteData={() => setDeletingData(true)}
             onOpenChange={setSettingsOpen}
           />
         </TitleBar>
@@ -645,6 +648,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
                       addingAccount !== false ||
                       removing !== undefined ||
                       signaturesFor !== undefined ||
+                      deletingData ||
                       settingsOpen
                     }
                     // Only once Outlook is open, and only where the app is dark: a light app
@@ -753,6 +757,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
           onClose={() => setRemoving(undefined)}
         />
       )}
+      {deletingData && <DeleteDataDialog onClose={() => setDeletingData(false)} />}
       {signaturesFor && (
         <SignaturesDialog
           accounts={mailAccounts}

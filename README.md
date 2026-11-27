@@ -42,6 +42,7 @@ _Outlo Mail is in early development and does not have a public release yet._
 - HTML mail is sanitized and rendered in a sandboxed frame without scripts, and remote images are blocked by default.
 - Talks directly to your mail provider, stores sign-in tokens in your desktop keyring (GNOME Keyring or KWallet), and has no ads or telemetry.
 - Demo mode fills a separate database with generated mail so you can try the app without adding an account.
+- **Delete all local data** in the settings menu removes your accounts, sign-ins, stored mail, and settings from this computer in one step.
 
 ## Planned
 
@@ -80,6 +81,15 @@ Builds AppImage, `.deb`, and `.rpm` packages into `dist/`. On Fedora, building `
 ## Logs
 
 You can open the log folder from the settings menu (stored under `~/.config/outlo/logs`, or `~/.config/outlo-dev/logs` for development builds). Logs do not contain email addresses, names, or message contents. Start the app with `OUTLO_LOG_LEVEL=debug` for more detailed output when reporting a bug.
+
+## Uninstalling
+
+1. In Outlo Mail, open the settings menu and choose **Delete all local data**. This removes your accounts and their sign-ins, all stored mail, signatures, settings, and logs from this computer. Your mail at Microsoft is not touched.
+2. Remove the app: `sudo apt remove outlo` or `sudo dnf remove outlo`, delete the AppImage, or run `flatpak uninstall --delete-data io.github.siroxcw.outlo`.
+3. Delete the folder that remains: `~/.config/outlo` (`~/.var/app/io.github.siroxcw.outlo` for the Flatpak, `~/.config/outlo-dev` for development builds).
+4. To also withdraw the app's access to your mailbox, remove Outlo Mail under [App access](https://account.microsoft.com/privacy/app-access) for a personal Microsoft account, or in [My Apps](https://myapps.microsoft.com) for a work or school account. If your administrator approved the app for everyone, only they can remove it.
+
+Your desktop keyring keeps a key named "Outlo Mail Safe Storage", which encrypted the sign-ins. It holds no mail or password. You can delete it in KWalletManager or in Passwords and Keys (Seahorse).
 
 ## Contributors
 

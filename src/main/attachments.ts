@@ -18,8 +18,11 @@ const failed = (error: unknown): AttachmentResult => {
   return { status: 'failed', message: error instanceof Error ? error.message : String(error) };
 };
 
-export function handleAttachmentRequests(): void {
+export const deleteOpenedAttachments = (): void =>
   rmSync(openedDirectory(), { recursive: true, force: true });
+
+export function handleAttachmentRequests(): void {
+  deleteOpenedAttachments();
 
   ipcMain.handle(ATTACHMENTS_SAVE, async (event, id: unknown): Promise<AttachmentResult> => {
     const window = BrowserWindow.fromWebContents(event.sender);

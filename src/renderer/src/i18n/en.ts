@@ -64,6 +64,7 @@ export const en = {
   'web.openSettings': 'Open its settings',
 
   'settings.openLogs': 'Open log folder',
+  'settings.deleteData': 'Delete all local data',
   'settings.signatures': 'Signatures',
   'settings.title': 'Settings',
   'settings.undoSend': 'Undo send',
@@ -140,6 +141,16 @@ export const en = {
   'remove.text':
     'Its mail and its sign-in are deleted from this computer. Nothing changes at your mail provider.',
   'remove.confirm': 'Remove',
+
+  'deleteData.title': 'Delete all local data?',
+  'deleteData.text':
+    'Outlo Mail deletes everything it keeps on this computer: your accounts and their sign-ins, the stored mail and attachments, signatures, settings and logs. Then it starts afresh, as after installing it.',
+  'deleteData.unsent':
+    'Changes that have not reached your mail provider yet are lost, like a draft written without a connection or a message still waiting in the Outbox.',
+  'deleteData.provider':
+    'Your mail at Microsoft stays as it is. You can add your accounts again at any time.',
+  'deleteData.confirm': 'Delete all',
+  'deleteData.deleting': 'Deleting...',
 
   'signatures.title': 'Signatures',
   'signatures.account': 'Account',

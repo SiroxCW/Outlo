@@ -3,12 +3,14 @@ import {
   ACCOUNTS_ADD_MICROSOFT,
   ACCOUNTS_CANCEL_ADD,
   ACCOUNTS_REMOVE,
+  SESSION_DELETE_ALL_DATA,
   SESSION_GET_INFO,
   SESSION_SET_DEMO,
   type AddAccountResult,
   type SessionInfo,
 } from '@shared/api';
 import { isDemoSession, requestCore, setDemoSession } from './core-process';
+import { deleteAllLocalData } from './local-data';
 import {
   addMicrosoftAccount,
   cancelMicrosoftSignIn,
@@ -49,5 +51,9 @@ export function handleAccountRequests(): void {
     writeDemoSession(demo);
     closeWebAccounts();
     await setDemoSession(demo);
+  });
+
+  ipcMain.handle(SESSION_DELETE_ALL_DATA, async (event) => {
+    if (isTrustedSender(event)) await deleteAllLocalData();
   });
 }

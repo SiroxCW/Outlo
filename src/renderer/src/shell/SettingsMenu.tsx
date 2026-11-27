@@ -15,6 +15,7 @@ import {
 import {
   BeakerRegular,
   ChatMultipleRegular,
+  DeleteRegular,
   DocumentTextRegular,
   SettingsRegular,
   SignatureRegular,
@@ -49,6 +50,7 @@ interface SettingsMenuProps {
   onNotifySound(on: boolean): void;
   // Undefined while no account has its mail in the app.
   onSignatures: (() => void) | undefined;
+  onDeleteData(): void;
   // The menu opens over the place of a web account, which has to step aside meanwhile.
   onOpenChange(open: boolean): void;
 }
@@ -157,6 +159,9 @@ export function SettingsMenu(props: SettingsMenuProps) {
           {/* For bug reports. The log holds no addresses, names or texts of mail. */}
           <MenuItem icon={<DocumentTextRegular />} onClick={() => window.outlo.logs.openFolder()}>
             {t('settings.openLogs')}
+          </MenuItem>
+          <MenuItem icon={<DeleteRegular />} onClick={props.onDeleteData}>
+            {t('settings.deleteData')}
           </MenuItem>
         </MenuList>
       </MenuPopover>

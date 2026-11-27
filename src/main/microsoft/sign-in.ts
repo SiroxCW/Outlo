@@ -1,3 +1,4 @@
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { CryptoProvider, PublicClientApplication } from '@azure/msal-node';
 import { app, safeStorage, shell } from 'electron';
@@ -15,11 +16,13 @@ const log = createLog('sign-in');
 let client: PublicClientApplication | undefined;
 let running: Loopback | undefined;
 
+const cacheFile = () => join(app.getPath('userData'), 'microsoft-sign-ins.bin');
+
 function getClient(): PublicClientApplication {
   client ??= new PublicClientApplication({
     auth: { clientId: CLIENT_ID, authority: AUTHORITY },
     cache: {
-      cachePlugin: createCachePlugin(join(app.getPath('userData'), 'microsoft-sign-ins.bin'), {
+      cachePlugin: createCachePlugin(cacheFile(), {
         encrypt: (text) => safeStorage.encryptStringAsync(text),
         decrypt: async (data) => (await safeStorage.decryptStringAsync(data)).result,
       }),
@@ -140,6 +143,13 @@ export async function forgetMicrosoftAccount(homeAccountId: string): Promise<voi
   const cache = getClient().getTokenCache();
   const account = await cache.getAccountByHomeId(homeAccountId);
   if (account) await cache.removeAccount(account);
+}
+
+// Forgets every sign-in. The client goes too, as it keeps the sign-ins it read in memory.
+export function forgetAllMicrosoftSignIns(): void {
+  running?.cancel();
+  client = undefined;
+  rmSync(cacheFile(), { force: true });
 }
 
 export { ADMIN_CONSENT_URL };

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { arch, homedir, release } from 'node:os';
 import { join } from 'node:path';
 import { app, ipcMain, shell, type UtilityProcess, type WebContents } from 'electron';
@@ -62,6 +62,12 @@ export function startLogging(): void {
       if (problem) log.warn('The log folder could not be opened', { detail: problem });
     });
   });
+}
+
+// Deletes the log files. The next line starts a new one.
+export function deleteLogs(): void {
+  file?.close();
+  rmSync(logDirectory(), { recursive: true, force: true });
 }
 
 function entry(level: LogLevel, message: string) {

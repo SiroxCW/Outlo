@@ -12,6 +12,7 @@ import {
   NOTIFY_OPEN,
   NOTIFY_SHOW,
   SESSION_GET_INFO,
+  SESSION_DELETE_ALL_DATA,
   SESSION_SET_DEMO,
   WEB_HIDE,
   WEB_MODULE,
@@ -94,6 +95,7 @@ const bridge: OutloBridge = {
   session: {
     getInfo: () => ipcRenderer.invoke(SESSION_GET_INFO),
     setDemo: (demo) => ipcRenderer.invoke(SESSION_SET_DEMO, demo),
+    deleteAllData: () => ipcRenderer.invoke(SESSION_DELETE_ALL_DATA),
   },
   logs: {
     openFolder: () => ipcRenderer.send(LOGS_OPEN_FOLDER),

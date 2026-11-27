@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { app } from 'electron';
 import type { TitleBarStyle } from '@shared/api';
@@ -33,3 +33,5 @@ export const writeTitleBarStyle = (titleBar: TitleBarStyle): void => write({ tit
 // Whether the app was last used with the demo data.
 export const readDemoSession = (): boolean => read().demo;
 export const writeDemoSession = (demo: boolean): void => write({ demo });
+
+export const deleteStartSettings = (): void => rmSync(file(), { force: true });
