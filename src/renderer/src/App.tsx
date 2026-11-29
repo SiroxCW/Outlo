@@ -9,10 +9,13 @@ import {
 } from '@fluentui/react-components';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  DEFAULT_OFFLINE,
   DEFAULT_UNDO_SEND,
   NOTIFY_CHOICES,
   NOTIFY_SETTING,
   NOTIFY_SOUND_SETTING,
+  OFFLINE_CHOICES,
+  OFFLINE_SETTING,
   UNDO_SEND_SETTING,
   type Account,
   type CoreRequests,
@@ -23,6 +26,7 @@ import {
   type MoveRole,
   type NoticeTarget,
   type NotifyChoice,
+  type OfflineChoice,
   type ResponseKind,
   type SessionInfo,
   type TitleBarStyle,
@@ -46,6 +50,7 @@ import type { SentMessage } from './mail/Compose';
 import { ConversationPane } from './mail/ConversationPane';
 import type { MailActions } from './mail/mailActions';
 import { MessageList, type ListCommands } from './mail/MessageList';
+import { printMessage } from './mail/print';
 import { MessageMenu } from './mail/MessageMenu';
 import type { QuickAction } from './mail/MessageRow';
 import { useNewMailNotices } from './mail/NewMailNotices';
@@ -415,6 +420,8 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
   const savedNotify = settings.get(NOTIFY_SETTING, 'focused') as NotifyChoice;
   const notify = NOTIFY_CHOICES.includes(savedNotify) ? savedNotify : 'focused';
   const notifySound = settings.get(NOTIFY_SOUND_SETTING, 'on') === 'on';
+  const savedOffline = settings.get(OFFLINE_SETTING, DEFAULT_OFFLINE) as OfflineChoice;
+  const offline = OFFLINE_CHOICES.includes(savedOffline) ? savedOffline : DEFAULT_OFFLINE;
   useNewMailNotices(notify, notifySound);
   // A click on a notice opens its message in its folder, or the inbox of its account. All
   // inboxes stay open when they are, as new mail shows there too. A notice of Outlook on the
@@ -459,9 +466,12 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
         : undefined,
     [allInboxes, searching, mailboxes?.accounts],
   );
+  // The open message puts here how it is printed as shown, with the pictures the user loaded.
+  const printRef = useRef<() => void>(undefined);
   const reading = {
     showFrom: mailAccounts.length > 1 || (allInboxes && !searching),
     ownAddresses,
+    printRef,
     onRespond: respond,
     // After a draft was sent or thrown away, the message it answered is shown again.
     onClosed: (sourceId: number | null, sent?: SentMessage) => {
@@ -483,6 +493,13 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
       : (webAccounts.find((entry) => entry.id === chosenWebAccountId) ??
         (folders.length === 0 ? webAccounts[0] : undefined));
   const noAccounts = !session.demo && mailboxes?.accounts.length === 0;
+  // The unread mail of all inboxes on the app's icon in the taskbar, as All inboxes counts it.
+  // Accounts in web mode cannot tell how many.
+  const unreadInInboxes = folders.reduce(
+    (sum, entry) => (entry.role === 'inbox' ? sum + entry.unreadCount : sum),
+    0,
+  );
+  useEffect(() => window.outlo.window.setUnreadCount(unreadInInboxes), [unreadInInboxes]);
   // Outlook on the web runs in the background while notifications are on, to tell of new mail.
   const webAccountIds = webAccounts.map((entry) => entry.id).join();
   const notifyOn = notify !== 'off';
@@ -500,8 +517,23 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
   const onChosen = (action: () => void) => () => {
     if ((message || pickedRows) && !webAccount) action();
   };
+  // Prints the open message. One folded away in its conversation is printed from what is stored.
+  const print =
+    message?.body && !message.isDraft && !pickedRows && !webAccount
+      ? () =>
+          (
+            printRef.current ??
+            (() =>
+              void printMessage(
+                message,
+                null,
+                message.attachments.filter((attachment) => !attachment.isInline),
+              ))
+          )()
+      : undefined;
   useShortcuts({
     newMail: () => newMail?.(),
+    print: () => print?.(),
     reply: onChosen(() => chosen.respond?.('reply')),
     replyAll: onChosen(() => chosen.respond?.('replyAll')),
     forward: onChosen(() => chosen.respond?.('forward')),
@@ -554,6 +586,8 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
             onNotify={(choice) => settings.set(NOTIFY_SETTING, choice)}
             notifySound={notifySound}
             onNotifySound={(on) => settings.set(NOTIFY_SOUND_SETTING, on ? 'on' : 'off')}
+            offline={offline}
+            onOffline={(choice) => settings.set(OFFLINE_SETTING, choice)}
             onSignatures={
               mailAccounts.length > 0
                 ? () => setSignaturesFor({ accountId: writingAccountId })
@@ -592,6 +626,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
                 onSignatures={(accountId) => setSignaturesFor({ accountId })}
                 moveOpen={moveOpen}
                 onMoveOpenChange={setMoveOpen}
+                onPrint={print}
               />
             )}
             {session.demo && (
@@ -658,6 +693,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
                 {webAccount ? (
                   <WebAccountView
                     account={webAccount}
+                    noticeRoom={notices.room}
                     covered={
                       addingAccount !== false ||
                       removing !== undefined ||

@@ -1,6 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import {
   CONTENT_ID,
+  DEFAULT_OFFLINE,
   DEFAULT_UNDO_SEND,
   MAX_ATTACHMENT_SIZE,
   MAX_DRAFT_TEXT,
@@ -15,6 +16,8 @@ import {
   MAX_SUGGESTIONS,
   MAX_TIME_BOUNDARIES,
   MAX_UNDO_SEND,
+  OFFLINE_CHOICES,
+  OFFLINE_SETTING,
   PICTURE_TYPES,
   UNDO_SEND_SETTING,
   type CoreEvents,
@@ -28,6 +31,7 @@ import {
   type MessageFilter,
   type MoveRole,
   type NewFile,
+  type OfflineChoice,
   type SortField,
 } from '@shared/api';
 import { isValidAddress } from '@shared/addresses';
@@ -41,6 +45,7 @@ import type { Fetch } from './graph/client';
 import { RemoteImages, type ImageLoader } from './mail/remote-images';
 import { MailStore } from './mail/store';
 import { indexStoredTexts } from './mail/text-index';
+import { offlineSince } from './sync/account';
 import { SyncEngine } from './sync/engine';
 import * as check from './validate';
 
@@ -470,7 +475,9 @@ export function createCore(options: CoreOptions) {
         const input = check.record(params, 'params');
         const key = check.text(input.key, 'key', 64);
         if (!/^ui\.[A-Za-z0-9.]+$/.test(key)) throw new Error('key must start with "ui."');
+        const before = keptOffline();
         store.setSetting(key, check.text(input.value, 'value', 2000));
+        if (keptOffline() !== before) offlineChanged(before, keptOffline());
         server.emit('settings.changed', undefined);
         return undefined;
       },
@@ -532,6 +539,34 @@ export function createCore(options: CoreOptions) {
     if (folderIds.length === 0) return;
     server.emit('messages.changed', { folderIds });
     if (countsChanged) server.emit('folders.changed', undefined);
+  }
+
+  // How much text of mail is kept on this computer. A setting of the UI.
+  function keptOffline(): OfflineChoice {
+    const value = store.getSetting(`${UI_SETTINGS}${OFFLINE_SETTING}`);
+    return OFFLINE_CHOICES.find((choice) => choice === value) ?? DEFAULT_OFFLINE;
+  }
+
+  // With less, the texts of older mail go and their room goes back to the disk. With more, the
+  // sync fetches what is missing.
+  function offlineChanged(before: OfflineChoice, after: OfflineChoice): void {
+    const now = Date.now();
+    const since = offlineSince(after, now);
+    if (since > offlineSince(before, now)) {
+      const started = performance.now();
+      const texts = store.dropTextsBefore(since);
+      try {
+        if (texts > 0) store.compact();
+      } catch (error) {
+        log.warn('The database could not give its room back', {}, error);
+      }
+      log.info('Less mail kept offline', {
+        keep: after,
+        texts,
+        ms: Math.round(performance.now() - started),
+      });
+    }
+    engine?.offlineChanged();
   }
 
   // How long a sent message waits, so the user can take it back. A setting of the UI.
@@ -621,6 +656,7 @@ export function createCore(options: CoreOptions) {
         store,
         fetch: options.fetch ?? ((url, init) => fetch(url, init)),
         requestHost: (method, params) => host.request(method, params),
+        offline: keptOffline,
         events: {
           foldersChanged: () => server.emit('folders.changed', undefined),
           messagesChanged: (folderIds) => server.emit('messages.changed', { folderIds }),

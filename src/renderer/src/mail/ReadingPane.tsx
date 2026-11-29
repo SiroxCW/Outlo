@@ -1,5 +1,6 @@
 import { Button, Spinner } from '@fluentui/react-components';
 import { MailMultipleRegular, MailRegular } from '@fluentui/react-icons';
+import type { RefObject } from 'react';
 import type { ResponseKind } from '@shared/api';
 import type { OpenMessage } from '../core/useMessage';
 import { t } from '../i18n';
@@ -47,6 +48,8 @@ export interface ReadingActions {
   ownAddresses?: ReadonlySet<string>;
   onRespond(kind: ResponseKind, messageId: number): void;
   onClosed(sourceId: number | null, sent?: SentMessage): void;
+  // The open message keeps here how it is printed as it is shown, for the ribbon and Ctrl+P.
+  printRef?: RefObject<(() => void) | undefined>;
 }
 
 interface ReadingPaneProps extends ReadingActions {
@@ -63,6 +66,7 @@ export function ReadingPane({
   ownAddresses,
   onRespond,
   onClosed,
+  printRef,
 }: ReadingPaneProps) {
   const styles = useReadingStyles();
   const { message } = open;
@@ -88,6 +92,7 @@ export function ReadingPane({
           size="fill"
           ownAddresses={ownAddresses}
           onRespond={(kind) => onRespond(kind, message.id)}
+          printRef={printRef}
         />
       )}
     </article>

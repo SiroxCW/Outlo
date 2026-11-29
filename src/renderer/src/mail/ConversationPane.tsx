@@ -183,6 +183,7 @@ export function ConversationPane({
                     ownAddresses={actions.ownAddresses}
                     onHeaderClick={onHeaderClick}
                     onRespond={(kind) => actions.onRespond(kind, entry.id)}
+                    printRef={actions.printRef}
                   />
                 </div>
               );

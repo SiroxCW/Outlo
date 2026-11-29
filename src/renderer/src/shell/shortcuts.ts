@@ -17,6 +17,7 @@ export type Command =
   | 'unread'
   | 'flag'
   | 'move'
+  | 'print'
   | 'next'
   | 'previous';
 
@@ -47,6 +48,7 @@ const BINDINGS: Binding[] = [
   { command: 'unread', key: 'u', ctrl: true },
   { command: 'flag', key: 'Insert' },
   { command: 'move', key: 'v', ctrl: true, shift: true },
+  { command: 'print', key: 'p', ctrl: true },
   { command: 'next', key: '.', ctrl: true },
   { command: 'previous', key: ',', ctrl: true },
 ];

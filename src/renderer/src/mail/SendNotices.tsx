@@ -8,8 +8,44 @@ import {
   useId,
   useToastController,
 } from '@fluentui/react-components';
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { t } from '../i18n';
+
+// Room left between the notices and the page of a web account.
+const GAP = 8;
+
+// How much of the window the notices take, from its bottom up, while there are any. The page of
+// an account in web mode lies over the whole UI, so it leaves that room free. The notices are
+// drawn inside the holder, which is watched for them to come and go.
+function useNoticeRoom(holder: RefObject<HTMLDivElement | null>): number {
+  const [room, setRoom] = useState(0);
+  useEffect(() => {
+    const element = holder.current;
+    if (!element) return;
+    let watched: Element | null = null;
+    const sizes = new ResizeObserver(() => measure());
+    const measure = () => {
+      const notices = element.querySelector('[data-toaster-position]');
+      if (notices !== watched) {
+        if (watched) sizes.unobserve(watched);
+        if (notices) sizes.observe(notices);
+        watched = notices;
+      }
+      const top = notices && notices.childElementCount > 0 && notices.getBoundingClientRect().top;
+      setRoom(top ? Math.ceil(window.innerHeight - top) + GAP : 0);
+    };
+    const changes = new MutationObserver(measure);
+    changes.observe(element, { childList: true, subtree: true });
+    window.addEventListener('resize', measure);
+    measure();
+    return () => {
+      sizes.disconnect();
+      changes.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [holder]);
+  return room;
+}
 
 // Notices about sending at the bottom of the window, as in Outlook: the time to undo a message
 // just sent, and a message the provider refused after its editor closed. onOpen opens a message
@@ -21,6 +57,8 @@ export function useSendNotices(onOpen: (id: number) => void, openId: number | un
   useEffect(() => {
     latest.current = { onOpen, openId };
   });
+  const holder = useRef<HTMLDivElement>(null);
+  const room = useNoticeRoom(holder);
 
   const sent = useCallback(
     (id: number, undoMs: number) => {
@@ -87,5 +125,10 @@ export function useSendNotices(onOpen: (id: number) => void, openId: number | un
     [dispatchToast, dismissToast],
   );
 
-  return { toaster: <Toaster toasterId={toasterId} position="bottom-start" />, sent };
+  const toaster = (
+    <div ref={holder}>
+      <Toaster toasterId={toasterId} position="bottom-start" inline />
+    </div>
+  );
+  return { toaster, sent, room };
 }

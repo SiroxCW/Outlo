@@ -24,8 +24,10 @@ import {
 } from '@fluentui/react-icons';
 import {
   NOTIFY_CHOICES,
+  OFFLINE_CHOICES,
   UNDO_SEND_CHOICES,
   type NotifyChoice,
+  type OfflineChoice,
   type TitleBarStyle,
 } from '@shared/api';
 import { t, type TextKey } from '../i18n';
@@ -48,6 +50,9 @@ interface SettingsMenuProps {
   onNotify(choice: NotifyChoice): void;
   notifySound: boolean;
   onNotifySound(on: boolean): void;
+  // How much of the mail's text stays on this computer.
+  offline: OfflineChoice;
+  onOffline(choice: OfflineChoice): void;
   // Undefined while no account has its mail in the app.
   onSignatures: (() => void) | undefined;
   onDeleteData(): void;
@@ -61,6 +66,12 @@ const UNDO_LABELS: Record<(typeof UNDO_SEND_CHOICES)[number], TextKey> = {
   10: 'settings.undo10',
 };
 
+const OFFLINE_LABELS: Record<OfflineChoice, TextKey> = {
+  month: 'settings.offlineMonth',
+  year: 'settings.offlineYear',
+  all: 'settings.offlineAll',
+};
+
 const NOTIFY_LABELS: Record<NotifyChoice, TextKey> = {
   focused: 'settings.notifyFocused',
   all: 'settings.notifyAll',
@@ -68,12 +79,14 @@ const NOTIFY_LABELS: Record<NotifyChoice, TextKey> = {
 };
 
 // The settings of the View tab, also reachable while an account in web mode hides the ribbon,
-// how long a sent message can be taken back, the notifications of new mail, and signatures.
+// how long a sent message can be taken back, the notifications of new mail, how much mail is
+// kept offline, and signatures.
 export function SettingsMenu(props: SettingsMenuProps) {
   const checked = {
     theme: [props.theme],
     undo: [String(props.undoSend)],
     notify: [props.notify],
+    offline: [props.offline],
     sound: props.notifySound ? ['on'] : [],
     window: props.titleBar === 'native' ? ['native'] : [],
     session: props.demo ? ['demo'] : [],
@@ -91,9 +104,16 @@ export function SettingsMenu(props: SettingsMenuProps) {
         if (name === 'undo') props.onUndoSend(Number(checkedItems[0]));
         if (name === 'notify') props.onNotify(checkedItems[0] as NotifyChoice);
         if (name === 'sound') props.onNotifySound(on);
+        if (name === 'offline') props.onOffline(checkedItems[0] as OfflineChoice);
       }}
       onOpenChange={(_event, data) => props.onOpenChange(data.open)}
-      positioning={{ position: 'below', align: 'end' }}
+      // In a low window the menu scrolls instead of running off the bottom.
+      positioning={{
+        position: 'below',
+        align: 'end',
+        autoSize: 'height',
+        overflowBoundaryPadding: 8,
+      }}
     >
       <MenuTrigger disableButtonEnhancement>
         {/* Beside the button, inside the title bar: below it the page of a web account may lie. */}
@@ -136,6 +156,15 @@ export function SettingsMenu(props: SettingsMenuProps) {
             >
               {t('settings.notifySound')}
             </MenuItemCheckbox>
+          </MenuGroup>
+          <MenuDivider />
+          <MenuGroup>
+            <MenuGroupHeader>{t('settings.offline')}</MenuGroupHeader>
+            {OFFLINE_CHOICES.map((choice) => (
+              <MenuItemRadio key={choice} name="offline" value={choice}>
+                {t(OFFLINE_LABELS[choice])}
+              </MenuItemRadio>
+            ))}
           </MenuGroup>
           <MenuDivider />
           <MenuItemCheckbox name="list" value="conversations" icon={<ChatMultipleRegular />}>

@@ -775,6 +775,42 @@ describe('mail sync', () => {
     displayName: 'A',
   } as const;
 
+  it('keeps the text of as much mail offline as the user chose, and forgets the rest', async () => {
+    const { graph, inbox, client, host, waitFor } = await startWithGraph();
+    const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+    const year = graph.addMessage(inbox, { subject: 'Half a year', receivedDateTime: ago(180) });
+    const old = graph.addMessage(inbox, { subject: 'Three years', receivedDateTime: ago(1100) });
+    graph.setBody(year, 'text', 'pomegranate');
+    graph.setBody(old, 'text', 'quince');
+    await host.request('accounts.add', account);
+    await waitFor('idle');
+    const found = async (word: string) =>
+      (await client.request('messages.search', { query: word, limit: 5 })).map(
+        (message) => message.subject,
+      );
+    // 30 days unless the user chose otherwise.
+    expect(await found('pomegranate')).toEqual([]);
+
+    await client.request('settings.set', { key: 'ui.offline', value: 'all' });
+    for (let tries = 0; tries < 200 && (await found('quince')).length === 0; tries++)
+      await settle();
+    expect(await found('quince')).toEqual(['Three years']);
+    expect(await found('pomegranate')).toEqual(['Half a year']);
+
+    await client.request('settings.set', { key: 'ui.offline', value: 'year' });
+    expect(await found('quince')).toEqual([]);
+    expect(await found('pomegranate')).toEqual(['Half a year']);
+    // Opened, the message brings its text again.
+    const id = (await client.request('messages.search', { query: 'three', limit: 1 }))[0]!.id;
+    expect((await client.request('messages.get', { id }))?.body).toBeNull();
+    expect((await client.request('messages.loadBody', { id }))?.body?.content).toBe('quince');
+
+    // A choice the core does not know counts as 30 days.
+    await client.request('settings.set', { key: 'ui.offline', value: 'forever' });
+    expect(await found('pomegranate')).toEqual([]);
+    expect(await found('quince')).toEqual([]);
+  });
+
   it('starts when an account is added and brings in folders and headers', async () => {
     const { client, host, events, asked, waitFor } = await startWithGraph();
     expect(await client.request('sync.status', undefined)).toEqual([]);

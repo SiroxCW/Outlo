@@ -8,6 +8,7 @@ import { startLogging, watchContents } from './logging';
 import { installMenu } from './menu';
 import { getMicrosoftToken } from './microsoft/sign-in';
 import { handleNotificationRequests } from './notifications';
+import { handlePrintRequests } from './printing';
 import { hardenSession, hardenWebContents } from './security';
 import {
   guardWebAccountContents,
@@ -67,5 +68,6 @@ void app.whenReady().then(() => {
   handleAttachmentRequests();
   handleNotificationRequests();
   handleWebAccountRequests();
+  handlePrintRequests();
   createMainWindow();
 });

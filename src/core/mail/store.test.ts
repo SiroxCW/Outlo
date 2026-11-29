@@ -368,6 +368,106 @@ describe('search in the text of messages', () => {
   });
 });
 
+describe('texts kept offline', () => {
+  const DAY = 86_400_000;
+  const ids = (query: string) => store.search(query, 10).map((entry) => entry.id);
+  const picture = new Uint8Array([137, 80, 78, 71]);
+  let graphAccount: number;
+  let graphInbox: number;
+
+  beforeEach(() => {
+    graphAccount = store.insertAccount('graph', 'me@remote.example', 'Me', 1);
+    const base = { accountId: graphAccount, parentId: null, isFavorite: false };
+    graphInbox = store.insertFolder({ ...base, name: 'Inbox', role: 'inbox', sortOrder: 0 });
+    store.insertFolder({ ...base, name: 'Drafts', role: 'drafts', sortOrder: 1 });
+  });
+
+  // A message of the provider with its text, a picture inside it and a file.
+  function fetched(word: string, daysAgo: number, overrides: Partial<NewMessage> = {}): number {
+    const id = add({
+      accountId: graphAccount,
+      folderId: graphInbox,
+      receivedAt: 1_000 * DAY - daysAgo * DAY,
+      ...overrides,
+    });
+    db.prepare('UPDATE messages SET remote_id = ? WHERE id = ?').run(`remote-${id}`, id);
+    store.saveBody(id, { contentType: 'html', content: `<p>${word}</p><img src="cid:logo">` }, [
+      {
+        remoteId: `logo-${id}`,
+        name: 'logo.png',
+        contentType: 'image/png',
+        size: 4,
+        isInline: true,
+        contentId: 'logo',
+        content: picture,
+      },
+      {
+        remoteId: `file-${id}`,
+        name: 'a.pdf',
+        contentType: 'application/pdf',
+        size: 9,
+        isInline: false,
+      },
+    ]);
+    return id;
+  }
+  const kept = (id: number) => ({
+    text: store.getBodyContent(id) !== null,
+    attachments: (
+      db.prepare('SELECT count(*) AS n FROM attachments WHERE message_id = ?').get(id) as {
+        n: number;
+      }
+    ).n,
+  });
+
+  it('forgets the texts of older mail with their attachments and words, as if never fetched', () => {
+    const old = fetched('quince', 400);
+    const recent = fetched('pomegranate', 10);
+    expect(store.dropTextsBefore(1_000 * DAY - 30 * DAY)).toBe(1);
+
+    expect(kept(old)).toEqual({ text: false, attachments: 0 });
+    expect(ids('quince')).toEqual([]);
+    expect(store.listMessagesWithoutBody(graphAccount, 0, 10).map((entry) => entry.id)).toEqual([
+      old,
+    ]);
+    expect(kept(recent)).toEqual({ text: true, attachments: 2 });
+    expect(ids('pomegranate')).toEqual([recent]);
+    // The header stays, and with it what search finds there.
+    expect(store.getMessage(old)).toMatchObject({ subject: 'Quarterly report', body: null });
+    expect(store.dropTextsBefore(1_000 * DAY - 30 * DAY)).toBe(0);
+  });
+
+  it('keeps drafts, the messages they answer, and mail without a provider', () => {
+    const answered = fetched('quince', 400);
+    const reply = store.createDraft({ kind: 'reply', messageId: answered }, 1_000)!.id;
+    // A draft from the server, which the user has not opened here.
+    const serverDraft = fetched('outline', 400, { isDraft: true });
+    const demo = add({ receivedAt: 1_000 });
+    db.prepare('UPDATE messages SET remote_id = ? WHERE id = ?').run('invented-1', demo);
+    store.saveBody(demo, { contentType: 'text', content: 'invented' }, []);
+    const local = add({ accountId: graphAccount, folderId: graphInbox, receivedAt: 1_000 });
+    store.saveBody(local, { contentType: 'text', content: 'not sent yet' }, []);
+
+    expect(store.dropTextsBefore(1_000 * DAY)).toBe(0);
+    expect(kept(answered).text).toBe(true);
+    expect(store.getMessage(reply)?.body).not.toBeNull();
+    expect(kept(serverDraft)).toEqual({ text: true, attachments: 2 });
+    expect(kept(demo).text).toBe(true);
+    expect(kept(local).text).toBe(true);
+  });
+
+  it('gives the room back to the disk', () => {
+    for (let n = 0; n < 50; n++) fetched(`word${n} ${'x'.repeat(20_000)}`, 400);
+    const pages = () =>
+      (db.prepare('PRAGMA page_count').get() as { page_count: number }).page_count;
+    const before = pages();
+    store.dropTextsBefore(1_000 * DAY);
+    store.compact();
+    expect(pages()).toBeLessThan(before / 2);
+    expect(ids('word7')).toEqual([]);
+  });
+});
+
 describe('indexStoredTexts', () => {
   const ids = (query: string) => store.search(query, 10).map((entry) => entry.id);
 

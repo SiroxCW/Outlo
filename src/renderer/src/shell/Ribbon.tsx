@@ -128,6 +128,8 @@ interface RibbonProps {
   // The Move menu, which its key opens too.
   moveOpen: boolean;
   onMoveOpenChange(open: boolean): void;
+  // Prints the open message. Undefined while none is open, or rows are picked.
+  onPrint: (() => void) | undefined;
 }
 
 type RibbonTab = 'home' | 'view' | 'insert';
@@ -410,7 +412,12 @@ export function Ribbon(props: RibbonProps) {
             <Large label={t('ribbon.snooze')} icon={<ClockRegular />} />
           </Group>
           <Group label={t('ribbon.print')}>
-            <Large label={t('ribbon.print')} icon={<PrintRegular />} />
+            <Large
+              label={t('ribbon.print')}
+              icon={<PrintRegular />}
+              onClick={props.onPrint}
+              keys={['print']}
+            />
           </Group>
           <Group label={t('ribbon.undo')}>
             <Large label={t('ribbon.undo')} icon={<ArrowUndoRegular />} />

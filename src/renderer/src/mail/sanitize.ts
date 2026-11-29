@@ -21,6 +21,9 @@ export interface PrepareOptions {
   dark: boolean;
   // Shows mail with colours of its own on white, as its sender designed it, also in dark mode.
   lightPage?: boolean;
+  // For printing: the title of the page, and the app's own header above the text. The header is
+  // put in after the cleaning, so nothing of the mail touches it.
+  print?: { title: string; header: HTMLElement };
 }
 
 export interface PreparedMail {
@@ -194,6 +197,13 @@ export function prepareMail(body: MessageBody, options: PrepareOptions): Prepare
 
   const mailBody = root.tagName === 'BODY' ? root : root.querySelector('body');
   const styles = [...root.querySelectorAll('head style')].map((style) => style.outerHTML);
+  if (options.print) mailBody?.prepend(options.print.header);
+  const emptyBody = options.print
+    ? `<body>${options.print.header.outerHTML}</body>`
+    : '<body></body>';
+  const printing = options.print
+    ? `<title>${escapeHtml(options.print.title)}</title>\n<style>@page { margin: 15mm; } html { padding: 0; }</style>\n`
+    : '';
 
   const page = `<!doctype html>
 <html>
@@ -208,9 +218,9 @@ export function prepareMail(body: MessageBody, options: PrepareOptions): Prepare
     overflow-wrap: anywhere; }
   a { color: ${link}; }
 </style>
-${styles.join('\n')}
+${printing}${styles.join('\n')}
 </head>
-${mailBody?.outerHTML ?? '<body></body>'}
+${mailBody?.outerHTML ?? emptyBody}
 </html>`;
 
   return { page, remoteImages: [...blocked], usedContentIds: [...used], ownColors };

@@ -1,4 +1,11 @@
-import type { AccountSyncStatus, FolderRole, MessageSummary, SyncState } from '@shared/api';
+import {
+  DEFAULT_OFFLINE,
+  type AccountSyncStatus,
+  type FolderRole,
+  type MessageSummary,
+  type OfflineChoice,
+  type SyncState,
+} from '@shared/api';
 import { createLog } from '@shared/log';
 import { GraphError, OfflineError, SignInNeededError, type GraphClient } from '../graph/client';
 import type { MailStore, SyncFolder } from '../mail/store';
@@ -15,9 +22,15 @@ const OFTEN_INTERVAL = 30 * SECOND;
 const OTHER_INTERVAL = 5 * MINUTE;
 const FOLDER_LIST_INTERVAL = 5 * MINUTE;
 const ROLES_INTERVAL = 60 * MINUTE;
-// The texts of mail this recent are fetched ahead, so it can be read without a connection.
-const PREFETCH_AGE = 30 * 24 * 60 * MINUTE;
+const DAY = 24 * 60 * MINUTE;
 const PREFETCH_BATCH = 50;
+const OFFLINE_DAYS = { month: 30, year: 365 };
+
+// The texts of mail since this time are fetched ahead, so it can be read and searched without a
+// connection. 0 for all mail.
+export function offlineSince(choice: OfflineChoice, now: number): number {
+  return choice === 'all' ? 0 : now - OFFLINE_DAYS[choice] * DAY;
+}
 
 // Standard folders are fetched before the folders the user made, the inbox before all others.
 const PRIORITY: (FolderRole | null)[] = ['inbox', 'sent', 'drafts', 'archive', null];
@@ -38,6 +51,8 @@ export interface AccountSyncOptions {
   store: MailStore;
   events: SyncEvents;
   now?: () => number;
+  // How much text the user keeps on this computer. A month when not given.
+  offline?: () => OfflineChoice;
 }
 
 function priority(folder: SyncFolder): number {
@@ -112,7 +127,7 @@ export class AccountSync {
       this.bodyQueue = this.options.store
         .listMessagesWithoutBody(
           this.options.accountId,
-          now - PREFETCH_AGE,
+          offlineSince(this.options.offline?.() ?? DEFAULT_OFFLINE, now),
           PREFETCH_BATCH + this.bodiesSkipped.size,
         )
         .filter((entry) => !this.bodiesSkipped.has(entry.id));
@@ -128,6 +143,12 @@ export class AccountSync {
       this.bodiesSkipped.add(next.id);
     }
     return true;
+  }
+
+  // The user keeps more or less text now. The waiting list was made for the old choice.
+  offlineChanged(): void {
+    this.bodyQueue = [];
+    this.wake();
   }
 
   // Checks everything for news now, also after an error.

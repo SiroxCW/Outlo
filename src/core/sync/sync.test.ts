@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { MAX_PICTURE_SIZE, type Folder } from '@shared/api';
+import { MAX_PICTURE_SIZE, type Folder, type OfflineChoice } from '@shared/api';
 import { LOG_LINE, setUpLog } from '@shared/log';
 import { openDatabase } from '../db/database';
 import { GraphClient } from '../graph/client';
@@ -21,7 +21,7 @@ let sent: string;
 let drafts: string;
 let projects: string;
 
-function createSync(): AccountSync {
+function createSync(offline?: () => OfflineChoice): AccountSync {
   const client = new GraphClient({
     fetch: graph.fetch,
     getToken: () => token(),
@@ -32,6 +32,7 @@ function createSync(): AccountSync {
     client,
     store,
     now: () => now,
+    offline,
     events: {
       foldersChanged: () => events.push('folders'),
       messagesChanged: (ids) => events.push(`messages:${ids.join(',')}`),
@@ -815,6 +816,43 @@ describe('message texts', () => {
     const texts = graph.requests.filter((request) => request.startsWith('GET /me/messages/'));
     expect(texts[0]).toBe(`GET /me/messages/${first}`);
     expect(texts).not.toContain(`GET /me/messages/${old}`);
+  });
+
+  it('fetches the texts of the last year or of all mail when the user keeps more', async () => {
+    const ago = (days: number) => new Date(now - days * 86_400_000).toISOString();
+    graph.addMessage(inbox, { subject: 'Half a year', receivedDateTime: ago(180) });
+    graph.addMessage(inbox, { subject: 'Two years', receivedDateTime: ago(730) });
+    const stored = (subject: string) => store.getMessage(store.search(subject, 1)[0]!.id)!.body;
+    let choice: OfflineChoice = 'year';
+    const sync = createSync(() => choice);
+    await settle(sync);
+    expect(stored('Half a year')).not.toBeNull();
+    expect(stored('Two years')).toBeNull();
+
+    choice = 'all';
+    sync.offlineChanged();
+    await settle(sync);
+    expect(stored('Two years')).not.toBeNull();
+  });
+
+  it('stops fetching old texts at once when the user keeps less', async () => {
+    const ago = (days: number) => new Date(now - days * 86_400_000).toISOString();
+    for (const days of [100, 200, 300]) {
+      graph.addMessage(inbox, { subject: `Old ${days}`, receivedDateTime: ago(days) });
+    }
+    let choice: OfflineChoice = 'month';
+    const sync = createSync(() => choice);
+    await settle(sync);
+    choice = 'all';
+    // One step takes the waiting list for all mail and fetches its first text.
+    await sync.stepSafely();
+    const texts = () => graph.requests.filter((request) => request.startsWith('GET /me/messages/'));
+    expect(texts()).toHaveLength(1);
+
+    choice = 'month';
+    sync.offlineChanged();
+    await settle(sync);
+    expect(texts()).toHaveLength(1);
   });
 
   it('stores attachments, and keeps the pictures that the text shows', async () => {

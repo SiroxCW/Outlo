@@ -729,6 +729,32 @@ export class MailStore {
     return Object.fromEntries(rows.map((row) => [row.key as string, row.value as string]));
   }
 
+  // Forgets the text of mail received before the given time, as if it had never been fetched:
+  // it comes again when the message is opened. Only mail of a provider, and never drafts or the
+  // messages they answer or forward. Returns how many texts went.
+  dropTextsBefore(before: number): number {
+    const messages = `SELECT m.id FROM messages m JOIN accounts a ON a.id = m.account_id
+       WHERE a.provider = 'graph' AND m.remote_id IS NOT NULL AND m.is_draft = 0
+         AND m.received_at < ?
+         AND NOT EXISTS (SELECT 1 FROM drafts d WHERE d.message_id = m.id OR d.source_id = m.id)`;
+    return this.transaction(() => {
+      // The list of attachments comes with the text, and with it the pictures it shows.
+      this.sql(`DELETE FROM attachments WHERE pending IS NULL AND message_id IN (${messages})`).run(
+        before,
+      );
+      const { changes } = this.sql(
+        `DELETE FROM message_bodies WHERE message_id IN (${messages})`,
+      ).run(before);
+      return Number(changes);
+    });
+  }
+
+  // Gives the room of deleted data back to the disk. Rewrites the whole database.
+  compact(): void {
+    this.db.exec('VACUUM');
+    this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  }
+
   getSetting(key: string): string | null {
     const row = this.sql('SELECT value FROM settings WHERE key = ?').get(key);
     return row ? (row.value as string) : null;

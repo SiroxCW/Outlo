@@ -6,6 +6,7 @@ import {
   WINDOW_SET_COLORS,
   WINDOW_SET_THEME,
   WINDOW_SET_TITLE_BAR,
+  WINDOW_SET_UNREAD,
   type TitleBarColors,
   type TitleBarStyle,
 } from '@shared/api';
@@ -75,6 +76,13 @@ export function handleWindowRequests(): void {
       replacement.setBounds(old.getBounds());
       old.destroy();
     }
+  });
+
+  // The count on the app's icon. Electron sends it over the LauncherEntry interface of D-Bus,
+  // which Plasma's taskbar and the docks of GNOME read, for the app's .desktop file.
+  ipcMain.on(WINDOW_SET_UNREAD, (event, count: unknown) => {
+    if (!isTrustedSender(event) || !Number.isSafeInteger(count) || (count as number) < 0) return;
+    app.setBadgeCount(count as number);
   });
 
   // Web pages, Outlook on the web among them, learn from this whether to be light or dark.

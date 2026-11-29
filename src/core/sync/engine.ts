@@ -3,7 +3,7 @@ import { rm } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream } from 'node:stream/web';
-import type { AccountSyncStatus, HostServices } from '@shared/api';
+import type { AccountSyncStatus, HostServices, OfflineChoice } from '@shared/api';
 import { GraphClient, OfflineError, SignInNeededError, type Fetch } from '../graph/client';
 import type { MailStore, StoredAttachment } from '../mail/store';
 import { AccountSync, type SyncEvents } from './account';
@@ -21,6 +21,7 @@ export interface SyncEngineOptions {
   fetch: Fetch;
   requestHost: RequestHost;
   events: SyncEvents;
+  offline?: () => OfflineChoice;
 }
 
 // Asks the main process for access tokens and keeps the current one in memory only.
@@ -51,7 +52,7 @@ export class SyncEngine {
 
   // Call after accounts were added or removed. An account that is added again syncs right away.
   refresh(): void {
-    const { store, fetch, requestHost, events } = this.options;
+    const { store, fetch, requestHost, events, offline } = this.options;
     const wanted = new Map(store.listRemoteAccounts('graph').map((entry) => [entry.id, entry]));
 
     for (const [accountId, sync] of this.accounts) {
@@ -66,12 +67,16 @@ export class SyncEngine {
     for (const { id, remoteId } of wanted.values()) {
       if (this.accounts.has(id)) continue;
       const client = new GraphClient({ fetch, getToken: createTokenSource(requestHost, remoteId) });
-      const sync = new AccountSync({ accountId: id, client, store, events });
+      const sync = new AccountSync({ accountId: id, client, store, events, offline });
       this.accounts.set(id, sync);
       this.clients.set(id, client);
       void sync.run();
     }
     events.statusChanged();
+  }
+
+  offlineChanged(): void {
+    for (const sync of this.accounts.values()) sync.offlineChanged();
   }
 
   status(): AccountSyncStatus[] {

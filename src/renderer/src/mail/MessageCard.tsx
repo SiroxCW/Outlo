@@ -20,18 +20,22 @@ import {
   ArrowReplyAllRegular,
   ArrowReplyRegular,
   AttachRegular,
+  MoreHorizontalRegular,
   OpenRegular,
+  PrintRegular,
   SaveRegular,
   WeatherMoonRegular,
   WeatherSunnyRegular,
 } from '@fluentui/react-icons';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type RefObject } from 'react';
 import { MAX_IMAGE_URLS, type Attachment, type Message, type ResponseKind } from '@shared/api';
 import type { OpenMessage } from '../core/useMessage';
 import { t } from '../i18n';
+import { keysOf } from '../shell/shortcuts';
 import { darkTheme, lightTheme } from '../theme';
 import { formatAddresses, formatFullDate, formatSize } from './format';
 import { MessageBody } from './MessageBody';
+import { printMessage } from './print';
 import { prepareMail } from './sanitize';
 
 const useStyles = makeStyles({
@@ -106,9 +110,12 @@ export interface MessageCardProps {
   // Clicking the header folds the message, in a conversation.
   onHeaderClick?(): void;
   onRespond?(kind: ResponseKind): void;
+  // Set for the open message, not the others of its conversation: it keeps here how it is
+  // printed, for the ribbon and Ctrl+P.
+  printRef?: RefObject<(() => void) | undefined>;
 }
 
-type Notice = { kind: 'blocked' } | { kind: 'failed'; text: string };
+type Notice = { kind: 'blocked' } | { kind: 'failed' | 'notPrinted'; text: string };
 
 // One message with its header, its attachments and its text.
 export function MessageCard({
@@ -120,6 +127,7 @@ export function MessageCard({
   ownAddresses,
   onHeaderClick,
   onRespond,
+  printRef,
 }: MessageCardProps) {
   const styles = useStyles();
   // Pictures from the internet that the user asked for. They belong to this message only: the
@@ -169,6 +177,23 @@ export function MessageCard({
     setRemoteImages(images);
     setFetching(false);
   };
+
+  // Printed as it is shown: the pictures the user asked for come along.
+  const print = message.body
+    ? () => {
+        setNotice(undefined);
+        void printMessage(message, remoteImages, attachments).then((result) => {
+          if (result.status === 'failed') setNotice({ kind: 'notPrinted', text: result.message });
+        });
+      }
+    : undefined;
+  useEffect(() => {
+    if (!printRef) return;
+    printRef.current = print;
+    return () => {
+      if (printRef.current === print) printRef.current = undefined;
+    };
+  });
 
   const act = async (attachment: Attachment, action: 'open' | 'save') => {
     setNotice(undefined);
@@ -240,6 +265,25 @@ export function MessageCard({
               disabled={!onRespond}
               onClick={() => onRespond?.('forward')}
             />
+            <Menu>
+              <MenuTrigger disableButtonEnhancement>
+                <Tooltip content={t('reading.more')} relationship="label">
+                  <Button appearance="subtle" icon={<MoreHorizontalRegular />} />
+                </Tooltip>
+              </MenuTrigger>
+              <MenuPopover>
+                <MenuList>
+                  <MenuItem
+                    icon={<PrintRegular />}
+                    secondaryContent={keysOf('print')}
+                    disabled={!print}
+                    onClick={print}
+                  >
+                    {t('print.print')}
+                  </MenuItem>
+                </MenuList>
+              </MenuPopover>
+            </Menu>
           </div>
           <span className={styles.muted}>{formatFullDate(message.receivedAt)}</span>
         </div>
@@ -281,7 +325,7 @@ export function MessageCard({
               <MessageBarBody>
                 {notice.kind === 'blocked'
                   ? t('attachment.blocked')
-                  : `${t('attachment.failed')} ${notice.text}`}
+                  : `${t(notice.kind === 'failed' ? 'attachment.failed' : 'print.failed')} ${notice.text}`}
               </MessageBarBody>
             </MessageBar>
           )}

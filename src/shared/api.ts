@@ -173,6 +173,13 @@ export const UNDO_SEND_CHOICES = [0, 5, 10] as const;
 export const DEFAULT_UNDO_SEND = 5;
 export const MAX_UNDO_SEND = 10;
 
+// How much of the text of mail this computer keeps, the setting "ui.offline": that of the last
+// 30 days, of the last year, or all of it. Older mail brings its text when it is opened.
+export const OFFLINE_SETTING = 'offline';
+export type OfflineChoice = 'month' | 'year' | 'all';
+export const OFFLINE_CHOICES: readonly OfflineChoice[] = ['month', 'year', 'all'];
+export const DEFAULT_OFFLINE: OfflineChoice = 'month';
+
 // Which new mail the desktop announces, the setting "ui.notify". The choices of Outlook's
 // mobile app: the Focused part of the inbox, all of it, or nothing.
 export const NOTIFY_SETTING = 'notify';
@@ -454,6 +461,9 @@ export interface AccountsBridge {
   remove(accountId: number): Promise<void>;
 }
 
+export type PrintResult =
+  { status: 'done' } | { status: 'cancelled' } | { status: 'failed'; message: string };
+
 export type AttachmentResult =
   | { status: 'done' }
   | { status: 'cancelled' }
@@ -554,6 +564,11 @@ export interface WindowBridge {
   // Tells web pages whether the app is light or dark. Outlook on the web follows it when its
   // own setting says so.
   setTheme(theme: ThemeChoice): void;
+  // Prints a page of mail, made by the app, through the print dialog of the system. Without any
+  // printer set up, it offers to save the page as a PDF instead.
+  print(page: string): Promise<PrintResult>;
+  // The unread mail of the inboxes, shown on the app's icon by taskbars and docks that can.
+  setUnreadCount(count: number): void;
 }
 
 // What the preload script exposes to the UI as window.outlo.
@@ -577,12 +592,16 @@ export const MAX_SUGGESTIONS = 50;
 export const MAX_CONVERSATION_SIZE = 500;
 export const MAX_TIME_BOUNDARIES = 32;
 export const MAX_IMAGE_URLS = 100;
+// The longest page that may be printed, in characters. Pictures in it make it long.
+export const MAX_PRINT_PAGE = 200 * 1024 * 1024;
 export const TITLE_BAR_HEIGHT = 48;
 
 export const WINDOW_GET_TITLE_BAR = 'window:get-title-bar';
 export const WINDOW_SET_TITLE_BAR = 'window:set-title-bar';
 export const WINDOW_SET_COLORS = 'window:set-colors';
 export const WINDOW_SET_THEME = 'window:set-theme';
+export const WINDOW_PRINT = 'window:print';
+export const WINDOW_SET_UNREAD = 'window:set-unread';
 export const ACCOUNTS_ADD_MICROSOFT = 'accounts:add-microsoft';
 export const ACCOUNTS_ADD_WEB = 'accounts:add-web';
 export const ACCOUNTS_CANCEL_ADD = 'accounts:cancel-add';
