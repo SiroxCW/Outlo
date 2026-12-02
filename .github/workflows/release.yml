@@ -1,7 +1,9 @@
 name: Release
 
 # A version tag like v1.0.0 builds the packages for x64 and arm64, checks that they install and
-# start, and publishes them as a GitHub Release. A test tag like v1.0.0-rc.1 makes a pre-release.
+# start, signs them and publishes them as a GitHub Release, with the signed index apt reads from
+# the latest release. Then the website rebuilds the dnf repository from it. A test tag like
+# v1.0.0-rc.1 makes a pre-release, which apt and dnf users do not get.
 # Run by hand ("Run workflow"), it only builds and checks, and publishes nothing.
 
 on:
@@ -113,20 +115,31 @@ jobs:
   release:
     needs: [prepare, build]
     if: needs.prepare.outputs.publish == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: release
     permissions:
       contents: write
+      actions: write
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
-      - name: Checksums
+      - name: Install the tools for signing
+        run: sudo apt-get update && sudo apt-get install --yes rpm apt-utils
+      - name: Sign the packages and write the apt index
+        env:
+          PACKAGE_SIGNING_KEY: ${{ secrets.PACKAGE_SIGNING_KEY }}
+          PACKAGE_SIGNING_PASSPHRASE: ${{ secrets.PACKAGE_SIGNING_PASSPHRASE }}
         run: |
           mkdir release
           mv artifacts/packages-*/* release/
+          scripts/sign-release.sh release "$GITHUB_REF_NAME"
+      # After signing, which changes the .rpm files.
+      - name: Checksums
+        run: |
           cd release
-          sha256sum -- * > SHA256SUMS
+          sha256sum -- *.AppImage *.deb *.rpm *.tar.gz > SHA256SUMS
           cat SHA256SUMS
       - name: Publish the release
         env:
@@ -142,3 +155,10 @@ jobs:
             --title "Outlo Mail ${GITHUB_REF_NAME#v}" \
             --notes-file artifacts/release-notes/release-notes.md \
             "${flags[@]}"
+      # The website builds the dnf repository from the latest release, and rpm-test from this one.
+      - name: Update the dnf repository on the website
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main ||
+            echo "::warning::The website could not be started. Run the Website workflow by hand."

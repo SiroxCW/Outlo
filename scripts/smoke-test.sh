@@ -9,7 +9,7 @@ port=9339
 data=$(mktemp -d)
 log="$data/output.log"
 flags=(--ozone-platform=headless --disable-gpu --password-store=basic
-  --remote-debugging-port=$port "--user-data-dir=$data/profile")
+  "--remote-debugging-port=$port" "--user-data-dir=$data/profile")
 [ -n "${OUTLO_NO_SANDBOX:-}" ] && flags+=(--no-sandbox)
 
 "$command" "${flags[@]}" >"$log" 2>&1 &

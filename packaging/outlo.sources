@@ -1,0 +1,9 @@
+# The apt repository of Outlo Mail: the index of the latest release on GitHub. Install it with:
+#   sudo install -d /etc/apt/keyrings
+#   wget -qO- https://siroxcw.github.io/Outlo/outlo-packages.asc | sudo tee /etc/apt/keyrings/outlo.asc >/dev/null
+#   wget -qO- https://siroxcw.github.io/Outlo/outlo.sources | sudo tee /etc/apt/sources.list.d/outlo.sources >/dev/null
+Types: deb
+URIs: https://github.com/SiroxCW/Outlo/releases
+Suites: latest/download/
+Architectures: amd64 arm64
+Signed-By: /etc/apt/keyrings/outlo.asc

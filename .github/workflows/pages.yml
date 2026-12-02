@@ -1,10 +1,17 @@
 name: Website
 
+# Publishes the website on GitHub Pages, with the dnf repository of the latest release and the
+# files users need to add the repositories. The release workflow starts it after each release.
+
 on:
   push:
     branches: [main]
     paths:
       - website/**
+      - packaging/outlo-packages.asc
+      - packaging/outlo.repo
+      - packaging/outlo.sources
+      - scripts/build-site.sh
       - .github/workflows/pages.yml
   workflow_dispatch:
 
@@ -19,15 +26,21 @@ concurrency:
 
 jobs:
   deploy:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
+      - name: Install createrepo_c
+        run: sudo apt-get update && sudo apt-get install --yes createrepo-c
+      - name: Put the site together
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/build-site.sh _site
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
-          path: website
+          path: _site
       - id: deployment
         uses: actions/deploy-pages@v5

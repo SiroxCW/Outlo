@@ -46,20 +46,36 @@ _Outlo Mail works with Microsoft accounts today. Gmail and other IMAP accounts a
 
 ## Installing
 
-Outlo Mail needs a 64-bit Linux desktop, on x86_64 or ARM64. Download the package for your system from the [latest release](https://github.com/SiroxCW/Outlo/releases/latest):
+Outlo Mail needs a 64-bit Linux desktop, on x86_64 or ARM64. Its packages are signed. Installed from the repositories below, it gets its updates together with the rest of your system.
 
-- **Ubuntu, Debian, Linux Mint**: the `.deb` file (`amd64`, or `arm64`), then `sudo apt install ./outlo-*.deb`
-- **Fedora**: the `.rpm` file (`x86_64`, or `aarch64`), then `sudo dnf install ./outlo-*.rpm`
-- **Other distributions**: the `.AppImage`. Make it executable and start it. On Ubuntu 24.04 and newer, use the `.deb` instead: there an AppImage cannot use the sandbox that Electron apps rely on.
+**Ubuntu, Debian, Linux Mint**
 
-`SHA256SUMS` in each release lists the checksums of its files.
+```sh
+sudo install -d /etc/apt/keyrings
+wget -qO- https://siroxcw.github.io/Outlo/outlo-packages.asc | sudo tee /etc/apt/keyrings/outlo.asc >/dev/null
+wget -qO- https://siroxcw.github.io/Outlo/outlo.sources | sudo tee /etc/apt/sources.list.d/outlo.sources >/dev/null
+sudo apt update && sudo apt install outlo
+```
+
+**Fedora**
+
+```sh
+sudo curl -fsSLo /etc/yum.repos.d/outlo.repo https://siroxcw.github.io/Outlo/outlo.repo
+sudo dnf install outlo
+```
+
+dnf asks once to import the key "Outlo Mail packages". Its fingerprint is `1EF3 4541 70AD DCF0 7BEF  8F43 0689 6FA0 2AB0 8E9C`.
+
+**Other distributions**: the `.AppImage` from the [latest release](https://github.com/SiroxCW/Outlo/releases/latest). Make it executable and start it. It does not update itself. On Ubuntu 24.04 and newer, use the repository above instead: there an AppImage cannot use the sandbox that Electron apps rely on.
+
+Each release also has the `.deb` and `.rpm` files to install by hand, and `SHA256SUMS` with the checksums of its files.
 
 ## Planned
 
 - Gmail and generic IMAP/SMTP accounts with a unified inbox.
 - System tray and `mailto:` handling.
 - Native Calendar and People views (currently available in web mode).
-- Package repositories for dnf and apt, and an AUR package, so updates arrive with the system's own.
+- An AUR package for Arch Linux.
 
 ## Running from source
 
@@ -97,7 +113,7 @@ You can open the log folder from the settings menu (stored under `~/.config/outl
 ## Uninstalling
 
 1. In Outlo Mail, open the settings menu and choose **Delete all local data**. This removes your accounts and their sign-ins, all stored mail, signatures, settings, and logs from this computer. Your mail at Microsoft is not touched.
-2. Remove the app: `sudo apt remove outlo` or `sudo dnf remove outlo`, delete the AppImage, or run `flatpak uninstall --delete-data io.github.siroxcw.outlo`.
+2. Remove the app: `sudo apt remove outlo` or `sudo dnf remove outlo`, delete the AppImage, or run `flatpak uninstall --delete-data io.github.siroxcw.outlo`. To also remove the repository: `sudo rm /etc/apt/sources.list.d/outlo.sources /etc/apt/keyrings/outlo.asc`, or `sudo rm /etc/yum.repos.d/outlo.repo`.
 3. Delete the folder that remains: `~/.config/outlo` (`~/.var/app/io.github.siroxcw.outlo` for the Flatpak, `~/.config/outlo-dev` for development builds).
 4. To also withdraw the app's access to your mailbox, remove Outlo Mail under [App access](https://account.microsoft.com/privacy/app-access) for a personal Microsoft account, or in [My Apps](https://myapps.microsoft.com) for a work or school account. If your administrator approved the app for everyone, only they can remove it.
 
