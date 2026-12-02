@@ -8,7 +8,7 @@
 
 ### **An open source Outlook-like mail client for Linux**
 
-_Outlo Mail is in early development and does not have a public release yet._
+_Outlo Mail works with Microsoft accounts today. Gmail and other IMAP accounts are planned._
 
 ![Outlo Mail](.github/screenshots/preview_main.png)
 
@@ -23,7 +23,7 @@ _Outlo Mail is in early development and does not have a public release yet._
 - **Work and school accounts**: Supports personal Microsoft accounts as well as Microsoft 365 work and school accounts, either with native Microsoft Graph sync or in an isolated web mode.
 - **Multiple accounts and inboxes in one place**: Run several personal and work/school accounts side by side in one window, including multiple web-mode accounts with separate sessions so sign-ins never overwrite each other. A unified inbox across accounts is next.
 - **A real desktop client, not a web wrapper**: Native accounts keep mail in a local SQLite database for offline use, instant local search, background sync of changes, and no ads.
-- **More to come**: Gmail and generic IMAP/SMTP accounts, native Calendar and People views, and Linux desktop integration (tray, notifications, Flathub) are all on the way.
+- **More to come**: Gmail and generic IMAP/SMTP accounts, native Calendar and People views, and more Linux desktop integration (tray, `mailto:` links) are on the way.
 
 **Layout and reading**
 
@@ -44,12 +44,22 @@ _Outlo Mail is in early development and does not have a public release yet._
 - Demo mode fills a separate database with generated mail so you can try the app without adding an account.
 - **Delete all local data** in the settings menu removes your accounts, sign-ins, stored mail, and settings from this computer in one step.
 
+## Installing
+
+Outlo Mail needs a 64-bit Linux desktop, on x86_64 or ARM64. Download the package for your system from the [latest release](https://github.com/SiroxCW/Outlo/releases/latest):
+
+- **Ubuntu, Debian, Linux Mint**: the `.deb` file (`amd64`, or `arm64`), then `sudo apt install ./outlo-*.deb`
+- **Fedora**: the `.rpm` file (`x86_64`, or `aarch64`), then `sudo dnf install ./outlo-*.rpm`
+- **Other distributions**: the `.AppImage`. Make it executable and start it. On Ubuntu 24.04 and newer, use the `.deb` instead: there an AppImage cannot use the sandbox that Electron apps rely on.
+
+`SHA256SUMS` in each release lists the checksums of its files.
+
 ## Planned
 
 - Gmail and generic IMAP/SMTP accounts with a unified inbox.
-- System tray, `mailto:` handling, and desktop notifications.
+- System tray and `mailto:` handling.
 - Native Calendar and People views (currently available in web mode).
-- Pre-built releases and Flathub packaging.
+- Package repositories for dnf and apt, and an AUR package, so updates arrive with the system's own.
 
 ## Running from source
 
@@ -76,7 +86,9 @@ You can also click **Open the demo** on the welcome screen. Development builds s
 npm run package
 ```
 
-Builds AppImage, `.deb`, and `.rpm` packages into `dist/`. On Fedora, building `.deb` and `.rpm` packages requires `libxcrypt-compat`. A first working Flatpak manifest is in `packaging/flatpak/`, though it is not ready for Flathub yet.
+Builds AppImage, `.deb`, `.rpm`, and `.tar.gz` packages into `dist/`. On Fedora, building `.deb` and `.rpm` packages requires `libxcrypt-compat`. A Flatpak manifest for building it yourself is in `packaging/flatpak/`.
+
+Releases are built by the Release workflow (`.github/workflows/release.yml`) when a version tag such as `v1.0.0` is pushed. It takes the release notes from `CHANGELOG.md`.
 
 ## Logs
 

@@ -10,14 +10,17 @@ files:
   - package.json
 linux:
   executableName: outlo
+  # The architecture comes from the command line (--x64, --arm64), or else the machine's own.
+  # The tarball is what the AUR package unpacks.
   target:
     - AppImage
     - deb
     - rpm
+    - tar.gz
   icon: resources/icons
   category: Office;Network;Email
   synopsis: Mail client for the Linux desktop
-  description: Mail client for the Linux desktop. Works with Outlook.com, Microsoft 365, Gmail and IMAP accounts.
+  description: Mail client for the Linux desktop. Works with Outlook.com and Microsoft 365 accounts.
   maintainer: SiroxCW <75880834+SiroxCW@users.noreply.github.com>
   vendor: Outlo Mail
   desktop:

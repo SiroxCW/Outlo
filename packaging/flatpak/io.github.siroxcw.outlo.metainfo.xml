@@ -10,8 +10,8 @@
   </developer>
   <description>
     <p>
-      Outlo Mail is a mail client for the Linux desktop. It works with Outlook.com, Microsoft 365,
-      Gmail and any IMAP account, keeps your mail on your own computer and works offline.
+      Outlo Mail is a mail client for the Linux desktop. It works with Outlook.com and Microsoft
+      365 accounts, keeps your mail on your own computer and works offline.
     </p>
   </description>
   <launchable type="desktop-id">io.github.siroxcw.outlo.desktop</launchable>
