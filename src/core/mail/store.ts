@@ -3,6 +3,8 @@ import type {
   Account,
   Address,
   Attachment,
+  Category,
+  CategoryColor,
   ConversationSummary,
   Draft,
   DraftAttachment,
@@ -26,12 +28,15 @@ import type {
   Signature,
   SortField,
 } from '@shared/api';
-import { MAX_CONVERSATION_SIZE, MAX_SIGNATURES, PICTURE_TYPES } from '@shared/api';
+import { MAX_CATEGORIES, MAX_CONVERSATION_SIZE, MAX_SIGNATURES, PICTURE_TYPES } from '@shared/api';
 import { transaction, type Database } from '../db/database';
-import type { RemoteMessage } from '../graph/mapping';
+import { categoryNames, type RemoteMessage } from '../graph/mapping';
+import type { RemoteCategory } from '../sync/categories';
+import { htmlToPlainText } from '@shared/plain-text';
 import {
   buildQuote,
-  draftHtml,
+  convertDraft,
+  draftBody,
   draftPreview,
   responseRecipients,
   responseSubject,
@@ -47,12 +52,37 @@ const IMPORTANCE: Importance[] = ['low', 'normal', 'high'];
 // Picture types that are shown inside the text of a message. No SVG: it can carry scripts.
 export const INLINE_IMAGE_TYPES = PICTURE_TYPES;
 
-// Changes the user can make to a message. Read and flag set a column, a move sets the folder.
-export type OperationKind = 'read' | 'flag' | 'move';
+// Changes the user can make to a message. Read and flag set a column, a move sets the folder,
+// categories the list of category names.
+export type OperationKind = 'read' | 'flag' | 'move' | 'categories';
 type FieldKind = 'read' | 'flag';
 const CHANGE_COLUMNS: Record<FieldKind, string> = { read: 'is_read', flag: 'is_flagged' };
-// True or false for read and flag, the provider's ID of a folder for a move.
+// True or false for read and flag, the provider's ID of a folder for a move, the names as a JSON
+// array for categories.
 export type OperationValue = boolean | string;
+
+// Category names as stored, or none where the text is not such a list.
+export function parseCategories(value: unknown): string[] {
+  if (typeof value !== 'string') return [];
+  try {
+    const list: unknown = JSON.parse(value);
+    return Array.isArray(list) ? categoryNames(list) : [];
+  } catch {
+    return [];
+  }
+}
+
+const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+// The same categories, in any order.
+function sameCategories(a: OperationValue, b: OperationValue): boolean {
+  const names = (value: OperationValue) =>
+    parseCategories(value)
+      .map((name) => name.toLowerCase())
+      .sort()
+      .join('\n');
+  return names(a) === names(b);
+}
 interface WaitingChange {
   value: OperationValue;
   before: OperationValue;
@@ -75,7 +105,7 @@ const IS_DRAFT = `(m.is_draft = 1 AND NOT EXISTS (SELECT 1 FROM drafts d
 const SUMMARY_COLUMNS = `
   m.id, m.account_id, m.folder_id, m.thread_id, m.subject, m.preview, m.from_name,
   m.from_address, m.to_recipients, m.received_at, m.is_read, m.is_flagged, m.is_focused,
-  m.has_attachments, m.importance, ${IS_DRAFT} AS is_draft`;
+  m.has_attachments, m.importance, ${IS_DRAFT} AS is_draft, m.categories`;
 
 export interface NewFolder {
   accountId: number;
@@ -102,6 +132,7 @@ export interface NewMessage {
   hasAttachments: boolean;
   importance: Importance;
   isDraft?: boolean;
+  categories?: string[];
 }
 
 // A folder as the provider reports it. The list given to saveRemoteFolders is always complete.
@@ -178,7 +209,7 @@ export interface DraftToSend {
   to: Address[];
   cc: Address[];
   bcc: Address[];
-  html: string;
+  body: MessageBody;
   // Attachment changes the provider does not have yet. It is not sent before it has them.
   attachmentsDue: boolean;
   // An attachment the provider would not take. The draft is not sent with it.
@@ -252,6 +283,7 @@ function toSummary(row: Row): MessageSummary {
     hasAttachments: row.has_attachments === 1,
     importance: IMPORTANCE[row.importance as number] ?? 'normal',
     isDraft: row.is_draft === 1,
+    categories: parseCategories(row.categories),
   };
 }
 
@@ -480,6 +512,20 @@ export class MailStore {
         .all(folder, threadIds, folder)
         .map((row) => [row.thread_id as number, row]),
     );
+    // The categories of each conversation, those of its newest messages first.
+    const categories = new Map<number, string[]>();
+    const tagged = this.sql(
+      `SELECT m.thread_id, m.categories FROM messages m JOIN folders f ON f.id = m.folder_id
+       WHERE ${inThreads} AND m.categories <> '[]'
+       ORDER BY m.thread_id, m.received_at DESC, m.id DESC`,
+    ).all(threadIds, folder);
+    for (const row of tagged) {
+      const list = categories.get(row.thread_id as number) ?? [];
+      for (const name of parseCategories(row.categories)) {
+        if (!list.some((entry) => sameName(entry, name))) list.push(name);
+      }
+      categories.set(row.thread_id as number, list);
+    }
     const senders = new Map<number, Address[]>();
     // A draft has not been sent by anyone yet.
     const rows = this.sql(
@@ -505,6 +551,7 @@ export class MailStore {
             unreadCount: total.unread as number,
             isFlagged: total.flagged === 1,
             hasAttachments: total.files === 1,
+            categories: categories.get(message.threadId!) ?? [],
             senders: senders.get(message.threadId!) ?? [message.from],
             hasDraft: total.drafts === 1,
           }
@@ -513,6 +560,7 @@ export class MailStore {
             unreadCount: message.isRead ? 0 : 1,
             isFlagged: message.isFlagged,
             hasAttachments: message.hasAttachments,
+            categories: message.categories,
             senders: [message.from],
             hasDraft: message.isDraft,
           };
@@ -770,6 +818,93 @@ export class MailStore {
     return this.change('flag', ids, isFlagged, now);
   }
 
+  // Gives messages a category of their account, in the spelling the account has, or takes one
+  // away. Messages of an account without that category are left alone.
+  setCategory(ids: number[], name: string, on: boolean, now = Date.now()): number[] {
+    const known = this.sql('SELECT name FROM categories WHERE account_id = ? AND name = ?');
+    return this.changeCategories(
+      ids,
+      (list, accountId) => {
+        if (!on) return list.filter((entry) => !sameName(entry, name));
+        const spelled = known.get(accountId, name)?.name as string | undefined;
+        if (!spelled || list.some((entry) => sameName(entry, name))) return list;
+        return list.length < MAX_CATEGORIES ? [...list, spelled] : list;
+      },
+      now,
+    );
+  }
+
+  clearCategories(ids: number[], now = Date.now()): number[] {
+    return this.changeCategories(ids, () => [], now);
+  }
+
+  private changeCategories(
+    ids: number[],
+    next: (list: string[], accountId: number) => string[],
+    now: number,
+  ): number[] {
+    const find = this.sql(
+      'SELECT folder_id, account_id, remote_id, categories FROM messages WHERE id = ?',
+    );
+    const update = this.sql('UPDATE messages SET categories = ? WHERE id = ?');
+    return this.transaction(() => {
+      const changed = new Set<number>();
+      for (const id of ids) {
+        const row = find.get(id);
+        if (!row) continue;
+        const accountId = row.account_id as number;
+        const before = JSON.stringify(parseCategories(row.categories));
+        const after = JSON.stringify(next(parseCategories(row.categories), accountId));
+        if (after === before) continue;
+        update.run(after, id);
+        changed.add(row.folder_id as number);
+        if (row.remote_id !== null) {
+          this.queue(accountId, 'categories', row.remote_id as string, after, before, now);
+        }
+      }
+      return [...changed];
+    });
+  }
+
+  // The categories of every account, in the order of their account and the provider.
+  listCategories(): Category[] {
+    return this.sql(
+      `SELECT c.account_id, c.name, c.color FROM categories c JOIN accounts a ON a.id = c.account_id
+       ORDER BY a.sort_order, a.id, c.position`,
+    )
+      .all()
+      .map((row) => ({
+        accountId: row.account_id as number,
+        name: row.name as string,
+        color: row.color as CategoryColor,
+      }));
+  }
+
+  // The categories the provider has for an account. Returns whether they changed.
+  saveCategories(accountId: number, categories: RemoteCategory[]): boolean {
+    return this.transaction(() => {
+      const current = this.sql(
+        'SELECT name, color FROM categories WHERE account_id = ? ORDER BY position',
+      ).all(accountId);
+      if (
+        current.length === categories.length &&
+        current.every(
+          (row, index) =>
+            row.name === categories[index]!.name && row.color === categories[index]!.color,
+        )
+      ) {
+        return false;
+      }
+      this.sql('DELETE FROM categories WHERE account_id = ?').run(accountId);
+      const insert = this.sql(
+        `INSERT INTO categories (account_id, name, color, position) VALUES (?, ?, ?, ?)
+         ON CONFLICT DO NOTHING`,
+      );
+      categories.forEach((entry, index) => insert.run(accountId, entry.name, entry.color, index));
+      return true;
+    });
+  }
+
   // Changes messages here at once. For mail of a provider the change also waits in the queue
   // until it was sent there.
   private change(kind: FieldKind, ids: number[], value: boolean, now: number): number[] {
@@ -895,7 +1030,8 @@ export class MailStore {
     }
     const id = waiting.id as number;
     const earlier = (JSON.parse(waiting.data as string) as { before: OperationValue }).before;
-    if (earlier === value && !this.sending.has(id)) {
+    const same = kind === 'categories' ? sameCategories(earlier, value) : earlier === value;
+    if (same && !this.sending.has(id)) {
       this.sql('DELETE FROM operations WHERE id = ?').run(id);
       return;
     }
@@ -977,6 +1113,14 @@ export class MailStore {
       if (kind === 'move') {
         return typeof before === 'string' ? this.moveBack(accountId, remoteId, before) : [];
       }
+      if (kind === 'categories') {
+        return this.sql(
+          `UPDATE messages SET categories = ?1 WHERE account_id = ?2 AND remote_id = ?3
+             AND categories <> ?1 RETURNING folder_id`,
+        )
+          .all(JSON.stringify(parseCategories(before)), accountId, remoteId)
+          .map((row) => row.folder_id as number);
+      }
       if (kind !== 'read' && kind !== 'flag') return [];
       const column = CHANGE_COLUMNS[kind];
       const row = this.sql(
@@ -1035,7 +1179,8 @@ export class MailStore {
     const changes = new Map<string, WaitingChanges>();
     const rows = this.sql(
       `SELECT remote_id, kind, data FROM operations
-       WHERE account_id = ? AND remote_id IS NOT NULL AND kind IN ('read', 'flag', 'move')`,
+       WHERE account_id = ? AND remote_id IS NOT NULL
+         AND kind IN ('read', 'flag', 'move', 'categories')`,
     ).all(accountId);
     for (const row of rows) {
       const remoteId = row.remote_id as string;
@@ -1083,9 +1228,12 @@ export class MailStore {
   // Starts a draft in the Drafts folder of an account. An answer or forward takes recipients,
   // subject and conversation from its message, and quotes it below the text. Null when there is
   // no such message or no Drafts folder.
+  // A draft in plain text when the user writes so, and an answer to a message in plain text
+  // also, as Outlook answers in the format of the message.
   createDraft(
     request: { kind: 'new'; accountId: number } | { kind: ResponseKind; messageId: number },
     now = Date.now(),
+    plainText = false,
   ): { id: number; folderIds: number[] } | null {
     let accountId: number;
     let source: Message | null = null;
@@ -1118,14 +1266,18 @@ export class MailStore {
       `SELECT html FROM signatures WHERE account_id = ?
          AND ${request.kind === 'new' ? 'for_new' : 'for_replies'} = 1 LIMIT 1`,
     ).get(accountId);
-    const text = signature ? SIGNATURE_GAP + (signature.html as string) : '';
+    const plain = plainText || source?.body?.contentType === 'text';
+    if (plain) quote = htmlToPlainText(quote);
+    let text = '';
+    if (signature && plain) text = `\n\n${htmlToPlainText(signature.html as string)}`;
+    else if (signature) text = SIGNATURE_GAP + (signature.html as string);
     return this.transaction(() => {
       const id = this.insertMessage({
         accountId,
         folderId: folder.id as number,
         threadId: source?.threadId ?? null,
         subject,
-        preview: draftPreview(text, quote),
+        preview: draftPreview(text, quote, plain),
         from: { name: account.displayName, address: account.email },
         ...recipients,
         receivedAt: now,
@@ -1142,10 +1294,18 @@ export class MailStore {
         id,
       );
       this.sql(
-        `INSERT INTO drafts (message_id, kind, source_id, source_remote_id, text, quote)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      ).run(id, request.kind, source?.id ?? null, sourceRemoteId, text, quote);
-      this.writeDraftBody(id, text, quote);
+        `INSERT INTO drafts (message_id, kind, source_id, source_remote_id, text, quote, format)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        id,
+        request.kind,
+        source?.id ?? null,
+        sourceRemoteId,
+        text,
+        quote,
+        plain ? 'text' : 'html',
+      );
+      this.writeDraftBody(id, text, quote, plain);
       // A forward takes the files along. The provider adds them when it makes the draft.
       if (source && request.kind === 'forward') {
         this.sql(
@@ -1179,6 +1339,7 @@ export class MailStore {
       subject: row.subject as string,
       text: row.text as string,
       quote: row.quote as string,
+      plainText: row.format === 'text',
       sourceId: row.source_id as number | null,
       sendError: row.send_error as string | null,
       attachments: this.draftAttachments(id),
@@ -1373,14 +1534,14 @@ export class MailStore {
          JOIN accounts a ON a.id = m.account_id WHERE m.id = ? AND m.is_draft = 1`,
       ).get(id);
       if (!row) return null;
-      const { text, quote } = splitDraftBody({
+      const { text, quote, plainText } = splitDraftBody({
         contentType: row.content_type as MessageBody['contentType'],
         content: row.content as string,
       });
       this.sql(
-        `INSERT INTO drafts (message_id, kind, bcc_recipients, text, quote, adopted)
-         VALUES (?, 'new', ?, ?, ?, 1)`,
-      ).run(id, row.bcc_recipients as string, text, quote);
+        `INSERT INTO drafts (message_id, kind, bcc_recipients, text, quote, format, adopted)
+         VALUES (?, 'new', ?, ?, ?, ?, 1)`,
+      ).run(id, row.bcc_recipients as string, text, quote, plainText ? 'text' : 'html');
       // The provider leaves out the sender of a draft until it is sent.
       if (row.from_address === '') {
         this.sql('UPDATE messages SET from_name = ?, from_address = ? WHERE id = ?').run(
@@ -1398,11 +1559,13 @@ export class MailStore {
   saveDraft(id: number, content: DraftContent, now = Date.now()): number[] {
     return this.transaction(() => {
       const row = this.sql(
-        `SELECT d.text, d.quote, d.bcc_recipients, m.subject, m.to_recipients, m.cc_recipients,
-           m.folder_id, f.sync_round FROM drafts d JOIN messages m ON m.id = d.message_id
-         JOIN folders f ON f.id = m.folder_id WHERE d.message_id = ?`,
+        `SELECT d.text, d.quote, d.format, d.bcc_recipients, m.subject, m.to_recipients,
+           m.cc_recipients, m.folder_id, f.sync_round FROM drafts d
+         JOIN messages m ON m.id = d.message_id JOIN folders f ON f.id = m.folder_id
+         WHERE d.message_id = ?`,
       ).get(id);
       if (!row) return [];
+      const plain = row.format === 'text';
       const people = (list: Address[]) =>
         JSON.stringify(list.map(({ name, address }) => ({ name, address })));
       const [to, cc, bcc] = [people(content.to), people(content.cc), people(content.bcc)];
@@ -1419,7 +1582,7 @@ export class MailStore {
            bcc_recipients = ?, received_at = ?, sync_round = ? WHERE id = ?`,
       ).run(
         content.subject,
-        draftPreview(content.text, quote),
+        draftPreview(content.text, quote, plain),
         to,
         cc,
         bcc,
@@ -1431,8 +1594,41 @@ export class MailStore {
         `UPDATE drafts SET text = ?, bcc_recipients = ?, version = version + 1, attempts = 0,
            next_attempt_at = 0 WHERE message_id = ?`,
       ).run(content.text, bcc, id);
-      this.writeDraftBody(id, content.text, quote);
-      if (row.text !== content.text) this.matchPictures(id, content.text + quote);
+      this.writeDraftBody(id, content.text, quote, plain);
+      // Plain text shows no pictures, whatever it says.
+      if (row.text !== content.text) this.matchPictures(id, plain ? '' : content.text + quote);
+      return [row.folder_id as number];
+    });
+  }
+
+  // Writes a draft from now on as plain text or as HTML, after saving what the editor had. Plain
+  // text loses the formatting and the pictures. Only a draft that was written in counts as
+  // changed, so one nobody wrote in still goes when it is closed.
+  setDraftFormat(
+    id: number,
+    plainText: boolean,
+    content: DraftContent,
+    now = Date.now(),
+  ): number[] {
+    const saved = this.saveDraft(id, content, now);
+    return this.transaction(() => {
+      const row = this.sql(
+        `SELECT d.text, d.quote, d.format, m.folder_id FROM drafts d
+         JOIN messages m ON m.id = d.message_id WHERE d.message_id = ?`,
+      ).get(id);
+      if (!row || (row.format === 'text') === plainText) return saved;
+      const { text, quote } = convertDraft(row.text as string, row.quote as string, plainText);
+      this.sql(
+        `UPDATE drafts SET format = ?, text = ?, quote = ?,
+           version = version + (version > 0), attempts = 0, next_attempt_at = 0
+         WHERE message_id = ?`,
+      ).run(plainText ? 'text' : 'html', text, quote, id);
+      this.sql('UPDATE messages SET preview = ? WHERE id = ?').run(
+        draftPreview(text, quote, plainText),
+        id,
+      );
+      this.writeDraftBody(id, text, quote, plainText);
+      this.matchPictures(id, plainText ? '' : text + quote);
       return [row.folder_id as number];
     });
   }
@@ -1519,8 +1715,8 @@ export class MailStore {
     });
   }
 
-  private writeDraftBody(messageId: number, text: string, quote: string): void {
-    const body: MessageBody = { contentType: 'html', content: draftHtml(text, quote) };
+  private writeDraftBody(messageId: number, text: string, quote: string, plainText: boolean): void {
+    const body = draftBody(text, quote, plainText);
     this.sql(
       `INSERT INTO message_bodies (message_id, content_type, content) VALUES (?, ?, ?)
        ON CONFLICT (message_id) DO UPDATE SET content_type = excluded.content_type,
@@ -1565,7 +1761,7 @@ export class MailStore {
       to: JSON.parse(row.to_recipients as string) as Address[],
       cc: JSON.parse(row.cc_recipients as string) as Address[],
       bcc: JSON.parse(row.bcc_recipients as string) as Address[],
-      html: draftHtml(row.text as string, row.quote as string),
+      body: draftBody(row.text as string, row.quote as string, row.format === 'text'),
       attachmentsDue: this.nextAttachmentChange(id) !== null,
       refused: refused ? { name: refused.name as string, error: refused.error as string } : null,
     };
@@ -2156,8 +2352,8 @@ export class MailStore {
     const result = this.sql(
       `INSERT INTO messages (account_id, folder_id, thread_id, subject, preview, from_name,
          from_address, to_recipients, cc_recipients, received_at, is_read, is_flagged, is_focused,
-         has_attachments, importance, is_draft)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         has_attachments, importance, is_draft, categories)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       message.accountId,
       message.folderId,
@@ -2175,6 +2371,7 @@ export class MailStore {
       message.hasAttachments ? 1 : 0,
       IMPORTANCE.indexOf(message.importance),
       message.isDraft ? 1 : 0,
+      JSON.stringify(message.categories ?? []),
     );
     return Number(result.lastInsertRowid);
   }
@@ -2339,8 +2536,9 @@ export class MailStore {
     const insert = this.sql(
       `INSERT INTO messages (account_id, folder_id, thread_id, remote_id, subject, preview,
          from_name, from_address, to_recipients, cc_recipients, bcc_recipients, received_at,
-         is_read, is_flagged, is_focused, has_attachments, importance, is_draft, sync_round)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         is_read, is_flagged, is_focused, has_attachments, importance, is_draft, categories,
+         sync_round)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     // A field the provider left out arrives as NULL and keeps its stored value.
     const update = this.sql(
@@ -2352,7 +2550,7 @@ export class MailStore {
          received_at = coalesce(?, received_at), is_read = coalesce(?, is_read),
          is_flagged = coalesce(?, is_flagged), is_focused = coalesce(?, is_focused),
          has_attachments = coalesce(?, has_attachments), importance = coalesce(?, importance),
-         is_draft = coalesce(?, is_draft)
+         is_draft = coalesce(?, is_draft), categories = coalesce(?, categories)
        WHERE id = ?`,
     );
     // A draft sent elsewhere is a draft no more. One with changes for the provider is not met
@@ -2363,7 +2561,8 @@ export class MailStore {
       'DELETE FROM messages WHERE account_id = ? AND remote_id = ? AND folder_id = ? RETURNING id',
     );
     const flag = (value: boolean | undefined) => (value === undefined ? null : value ? 1 : 0);
-    const json = (value: Address[] | undefined) => (value ? JSON.stringify(value) : null);
+    const json = (value: Address[] | string[] | undefined) =>
+      value ? JSON.stringify(value) : null;
 
     return this.transaction(() => {
       const changed = new Set<number>();
@@ -2390,6 +2589,7 @@ export class MailStore {
           ...reported,
           isRead: typeof read === 'boolean' ? read : reported.isRead,
           isFlagged: typeof flagged === 'boolean' ? flagged : reported.isFlagged,
+          categories: own?.categories ? parseCategories(own.categories.value) : reported.categories,
         };
         const threadId = fields.conversationId
           ? (thread.get(accountId, fields.conversationId)!.id as number)
@@ -2418,6 +2618,7 @@ export class MailStore {
             flag(fields.hasAttachments),
             importance,
             flag(fields.isDraft),
+            json(fields.categories),
             existing.id as number,
           );
           if (fields.isDraft === false) sentElsewhere.run(existing.id as number);
@@ -2442,6 +2643,7 @@ export class MailStore {
             flag(fields.hasAttachments) ?? 0,
             importance ?? 1,
             flag(fields.isDraft) ?? 0,
+            json(fields.categories) ?? '[]',
             round,
           );
           inserted.push(Number(result.lastInsertRowid));

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { prepareMail, type PrepareOptions } from './sanitize';
+import { bodyAsShown, prepareMail, type PrepareOptions } from './sanitize';
 
 const OPTIONS: PrepareOptions = {
   inlineImages: [],
@@ -234,5 +234,29 @@ describe('prepareMail with plain text', () => {
       'See https://example.com/a?b=1&c=2. Or (http://x.example/y), not ftp://z.example',
     );
     expect(body.querySelector('a')?.getAttribute('target')).toBe('_blank');
+  });
+});
+
+describe('mail read as plain text', () => {
+  it('shows HTML mail as its text, with no pictures to load and links still usable', () => {
+    const html = {
+      contentType: 'html' as const,
+      content:
+        '<p>See <a href="https://example.com/plan">the plan</a>.</p><img src="https://evil.example/t.gif"><p><b>Bye</b></p>',
+    };
+    expect(bodyAsShown(html, false)).toBe(html);
+    const shown = bodyAsShown(html, true);
+    expect(shown).toEqual({
+      contentType: 'text',
+      content: 'See the plan <https://example.com/plan>.\nBye',
+    });
+    const result = prepareMail(shown, OPTIONS);
+    expect(result.remoteImages).toEqual([]);
+    const body = new DOMParser().parseFromString(result.page, 'text/html').body;
+    expect([...body.querySelectorAll('a')].map((link) => link.getAttribute('href'))).toEqual([
+      'https://example.com/plan',
+    ]);
+    const text = { contentType: 'text' as const, content: 'Already plain' };
+    expect(bodyAsShown(text, true)).toBe(text);
   });
 });

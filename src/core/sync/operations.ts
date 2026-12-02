@@ -6,7 +6,7 @@ import {
   type GraphClient,
   type GraphRequest,
 } from '../graph/client';
-import type { MailStore, Operation } from '../mail/store';
+import { parseCategories, type MailStore, type Operation } from '../mail/store';
 
 const log = createLog('changes');
 const SECOND = 1000;
@@ -35,6 +35,9 @@ function toRequest(operation: Operation): { path: string; request: GraphRequest 
   if (kind === 'flag') {
     const flagStatus = value === true ? 'flagged' : 'notFlagged';
     return { path, request: { method: 'PATCH', body: { flag: { flagStatus } } } };
+  }
+  if (kind === 'categories') {
+    return { path, request: { method: 'PATCH', body: { categories: parseCategories(value) } } };
   }
   if (kind === 'move' && typeof value === 'string') {
     return { path: `${path}/move`, request: { method: 'POST', body: { destinationId: value } } };

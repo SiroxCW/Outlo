@@ -35,6 +35,7 @@ function mail(fields: Partial<MessageSummary> = {}): MessageSummary {
     hasAttachments: false,
     importance: 'normal',
     isDraft: false,
+    categories: [],
     ...fields,
   };
 }

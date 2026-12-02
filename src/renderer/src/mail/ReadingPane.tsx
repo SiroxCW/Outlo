@@ -50,6 +50,8 @@ export interface ReadingActions {
   onClosed(sourceId: number | null, sent?: SentMessage): void;
   // The open message keeps here how it is printed as it is shown, for the ribbon and Ctrl+P.
   printRef?: RefObject<(() => void) | undefined>;
+  // Mail is shown as plain text, as the user chose.
+  plainText?: boolean;
 }
 
 interface ReadingPaneProps extends ReadingActions {
@@ -67,6 +69,7 @@ export function ReadingPane({
   onRespond,
   onClosed,
   printRef,
+  plainText,
 }: ReadingPaneProps) {
   const styles = useReadingStyles();
   const { message } = open;
@@ -93,6 +96,7 @@ export function ReadingPane({
           ownAddresses={ownAddresses}
           onRespond={(kind) => onRespond(kind, message.id)}
           printRef={printRef}
+          plainText={plainText}
         />
       )}
     </article>

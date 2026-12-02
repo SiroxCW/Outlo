@@ -10,6 +10,10 @@ export interface ComposeActions {
   insertLink(): void;
   // Puts the HTML of a signature in where the cursor is.
   insertSignature(html: string): void;
+  // Written as plain text, which has no links and no pictures in the text.
+  plainText: boolean;
+  // Writes the draft as plain text, or as HTML again.
+  switchFormat(): void;
 }
 
 let active: ComposeActions | undefined;

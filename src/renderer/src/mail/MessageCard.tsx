@@ -33,10 +33,11 @@ import type { OpenMessage } from '../core/useMessage';
 import { t } from '../i18n';
 import { keysOf } from '../shell/shortcuts';
 import { darkTheme, lightTheme } from '../theme';
+import { CategoryTags } from './categories';
 import { formatAddresses, formatFullDate, formatSize } from './format';
 import { MessageBody } from './MessageBody';
 import { printMessage } from './print';
-import { prepareMail } from './sanitize';
+import { bodyAsShown, prepareMail } from './sanitize';
 
 const useStyles = makeStyles({
   card: {
@@ -64,6 +65,7 @@ const useStyles = makeStyles({
   line: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   muted: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
   folder: { color: tokens.colorBrandForeground1, fontSize: tokens.fontSizeBase200 },
+  categories: { flexWrap: 'wrap', marginTop: '4px' },
   side: { flexShrink: 0, display: 'flex', flexDirection: 'column', alignItems: 'flex-end' },
   preview: { padding: '12px 24px', overflowWrap: 'anywhere' },
   attachments: {
@@ -113,6 +115,8 @@ export interface MessageCardProps {
   // Set for the open message, not the others of its conversation: it keeps here how it is
   // printed, for the ribbon and Ctrl+P.
   printRef?: RefObject<(() => void) | undefined>;
+  // Shows the mail as plain text, as the user chose.
+  plainText?: boolean;
 }
 
 type Notice = { kind: 'blocked' } | { kind: 'failed' | 'notPrinted'; text: string };
@@ -128,6 +132,7 @@ export function MessageCard({
   onHeaderClick,
   onRespond,
   printRef,
+  plainText = false,
 }: MessageCardProps) {
   const styles = useStyles();
   // Pictures from the internet that the user asked for. They belong to this message only: the
@@ -139,7 +144,12 @@ export function MessageCard({
   const [lightPage, setLightPage] = useState(false);
 
   const theme = dark ? darkTheme : lightTheme;
-  const { body, inlineImages } = message;
+  const { inlineImages } = message;
+  const body = useMemo(
+    () => message.body && bodyAsShown(message.body, plainText),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [message.body?.contentType, message.body?.content, plainText],
+  );
   const inlineKey = inlineImages.map((image) => image.contentId).join('\n');
   // The same text gives the same page, so the frame is not rebuilt when the message is only
   // fetched again after a sync.
@@ -178,11 +188,11 @@ export function MessageCard({
     setFetching(false);
   };
 
-  // Printed as it is shown: the pictures the user asked for come along.
-  const print = message.body
+  // Printed as it is shown: the pictures the user asked for come along, and plain text stays.
+  const print = body
     ? () => {
         setNotice(undefined);
-        void printMessage(message, remoteImages, attachments).then((result) => {
+        void printMessage({ ...message, body }, remoteImages, attachments).then((result) => {
           if (result.status === 'failed') setNotice({ kind: 'notPrinted', text: result.message });
         });
       }
@@ -227,6 +237,11 @@ export function MessageCard({
             </div>
           )}
           {folderName && <div className={styles.folder}>{folderName}</div>}
+          <CategoryTags
+            accountId={message.accountId}
+            names={message.categories}
+            className={styles.categories}
+          />
         </div>
         {/* The buttons answer this message, not the conversation, so a click on them does not
             fold it. */}

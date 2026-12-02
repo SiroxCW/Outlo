@@ -53,6 +53,11 @@ interface SettingsMenuProps {
   // How much of the mail's text stays on this computer.
   offline: OfflineChoice;
   onOffline(choice: OfflineChoice): void;
+  // New mail is written as plain text, and mail is read as plain text.
+  composePlain: boolean;
+  onComposePlain(on: boolean): void;
+  readPlain: boolean;
+  onReadPlain(on: boolean): void;
   // Undefined while no account has its mail in the app.
   onSignatures: (() => void) | undefined;
   onDeleteData(): void;
@@ -79,14 +84,16 @@ const NOTIFY_LABELS: Record<NotifyChoice, TextKey> = {
 };
 
 // The settings of the View tab, also reachable while an account in web mode hides the ribbon,
-// how long a sent message can be taken back, the notifications of new mail, how much mail is
-// kept offline, and signatures.
+// how long a sent message can be taken back, the notifications of new mail, plain text, how
+// much mail is kept offline, and signatures.
 export function SettingsMenu(props: SettingsMenuProps) {
   const checked = {
     theme: [props.theme],
     undo: [String(props.undoSend)],
     notify: [props.notify],
     offline: [props.offline],
+    format: [props.composePlain ? 'text' : 'html'],
+    reading: props.readPlain ? ['plain'] : [],
     sound: props.notifySound ? ['on'] : [],
     window: props.titleBar === 'native' ? ['native'] : [],
     session: props.demo ? ['demo'] : [],
@@ -105,6 +112,8 @@ export function SettingsMenu(props: SettingsMenuProps) {
         if (name === 'notify') props.onNotify(checkedItems[0] as NotifyChoice);
         if (name === 'sound') props.onNotifySound(on);
         if (name === 'offline') props.onOffline(checkedItems[0] as OfflineChoice);
+        if (name === 'format') props.onComposePlain(checkedItems[0] === 'text');
+        if (name === 'reading') props.onReadPlain(on);
       }}
       onOpenChange={(_event, data) => props.onOpenChange(data.open)}
       // In a low window the menu scrolls instead of running off the bottom.
@@ -155,6 +164,19 @@ export function SettingsMenu(props: SettingsMenuProps) {
               disabled={props.notify === 'off'}
             >
               {t('settings.notifySound')}
+            </MenuItemCheckbox>
+          </MenuGroup>
+          <MenuDivider />
+          <MenuGroup>
+            <MenuGroupHeader>{t('settings.format')}</MenuGroupHeader>
+            <MenuItemRadio name="format" value="html">
+              {t('settings.formatHtml')}
+            </MenuItemRadio>
+            <MenuItemRadio name="format" value="text">
+              {t('settings.formatText')}
+            </MenuItemRadio>
+            <MenuItemCheckbox name="reading" value="plain">
+              {t('settings.readPlain')}
             </MenuItemCheckbox>
           </MenuGroup>
           <MenuDivider />

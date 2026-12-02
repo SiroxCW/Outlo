@@ -1,4 +1,5 @@
 import type { Address, DraftKind, MessageBody } from '@shared/api';
+import { htmlToPlainText, plainTextToHtml } from '@shared/plain-text';
 import { htmlToText } from './text';
 
 // How drafts are put together: their subject, recipients and quote when they answer or forward a
@@ -125,30 +126,43 @@ const QUOTE_START =
 const TEXT_QUOTE_START = /^_{10,}[ \t]*$/m;
 
 // A draft written elsewhere, taken apart as the editor needs it: what the user wrote, and the
-// earlier message below it, which stays as it is.
-export function splitDraftBody(body: MessageBody): { text: string; quote: string } {
+// earlier message below it, which stays as it is. A draft in plain text stays plain text.
+export function splitDraftBody(body: MessageBody): {
+  text: string;
+  quote: string;
+  plainText: boolean;
+} {
   if (body.contentType === 'text') {
-    const start = TEXT_QUOTE_START.exec(body.content)?.index ?? body.content.length;
-    const text = body.content.slice(0, start).trimEnd();
-    const quote = body.content.slice(start);
+    const content = body.content.replace(/\r\n/g, '\n');
+    const start = TEXT_QUOTE_START.exec(content)?.index ?? content.length;
     return {
-      text:
-        text === ''
-          ? ''
-          : text
-              .split(/\r?\n/)
-              .map((line) => `<p>${escapeHtml(line)}</p>`)
-              .join(''),
-      quote: quote === '' ? '' : `<div>${escapeHtml(quote).replace(/\r?\n/g, '<br>')}</div>`,
+      text: content.slice(0, start).trimEnd(),
+      quote: content.slice(start),
+      plainText: true,
     };
   }
   const { styles, content } = htmlParts(body.content);
   const start = QUOTE_START.exec(content)?.index;
-  if (start === undefined) return { text: content.trim(), quote: '' };
+  if (start === undefined) return { text: content.trim(), quote: '', plainText: false };
   return {
     // Without the empty lines before the quote, which go back in when it is saved.
     text: content.slice(0, start).replace(/(\s|<br\s*\/?>)+$/i, ''),
     quote: styles + content.slice(start),
+    plainText: false,
+  };
+}
+
+// A draft in the other format. Plain text loses the formatting and the pictures. The quote of
+// plain text becomes HTML behind the mark of Outlook, so it is found again as the quote.
+export function convertDraft(
+  text: string,
+  quote: string,
+  plainText: boolean,
+): { text: string; quote: string } {
+  if (plainText) return { text: htmlToPlainText(text), quote: htmlToPlainText(quote) };
+  return {
+    text: plainTextToHtml(text),
+    quote: quote === '' ? '' : `<div id="appendonsend"></div>${plainTextToHtml(quote)}`,
   };
 }
 
@@ -158,7 +172,13 @@ function mailParagraphs(text: string): string {
   return text.replace(/<p>/g, '<p style="margin: 0">').replace(/(<p[^>]*>)<\/p>/g, '$1<br></p>');
 }
 
-// The whole body as it goes to the provider.
+// The whole body as it goes to the provider. In plain text, as Outlook writes it: the text, an
+// empty line and the quote, which starts with its line of underscores.
+export function draftBody(text: string, quote: string, plainText: boolean): MessageBody {
+  if (!plainText) return { contentType: 'html', content: draftHtml(text, quote) };
+  return { contentType: 'text', content: quote === '' ? text : `${text}\n\n${quote}` };
+}
+
 export function draftHtml(text: string, quote: string): string {
   return (
     '<html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8"></head>' +
@@ -169,7 +189,10 @@ export function draftHtml(text: string, quote: string): string {
 }
 
 // The beginning of the text, for the list. The provider makes its own when it has the draft.
-export function draftPreview(text: string, quote: string): string {
+export function draftPreview(text: string, quote: string, plainText = false): string {
+  if (plainText) {
+    return `${text}\n${quote}`.replace(/\s+/g, ' ').trim().slice(0, PREVIEW_LENGTH);
+  }
   const kept = ['&amp;', '&lt;', '&gt;', '&quot;', '&#39;'];
   const signs = ['&', '<', '>', '"', "'"];
   // The few signs the editor writes as entities are kept through the conversion to text.

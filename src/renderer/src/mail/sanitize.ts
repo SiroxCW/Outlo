@@ -1,6 +1,7 @@
 import DOMPurify from 'dompurify';
 import type { InlineImage, MessageBody } from '@shared/api';
 import { isSafeExternalUrl } from '@shared/links';
+import { htmlToPlainText } from '@shared/plain-text';
 import {
   darkenAttribute,
   darkenDeclarations,
@@ -140,6 +141,12 @@ function escapeHtml(text: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+// The text of a mail as the user reads it: HTML as plain text when they chose so.
+export function bodyAsShown(body: MessageBody, plainText: boolean): MessageBody {
+  if (!plainText || body.contentType !== 'html') return body;
+  return { contentType: 'text', content: htmlToPlainText(body.content) };
 }
 
 // Plain text keeps its line breaks, and web addresses in it become links.

@@ -55,6 +55,8 @@ export interface MessageSummary {
   importance: Importance;
   // A draft written here. It opens in the editor.
   isDraft: boolean;
+  // The names of its categories, as the provider keeps them.
+  categories: string[];
 }
 
 export interface Attachment {
@@ -95,7 +97,7 @@ export interface DraftContent {
   cc: Address[];
   bcc: Address[];
   subject: string;
-  // The text the user writes, as HTML from the editor.
+  // The text the user writes, as HTML from the editor, or as plain text in a plain text draft.
   text: string;
 }
 
@@ -106,8 +108,10 @@ export interface Draft extends DraftContent {
   kind: DraftKind;
   from: Address;
   // The earlier message below the text of a reply or forward, as HTML. It is not edited, and
-  // not safe to show before it was cleaned.
+  // not safe to show before it was cleaned. Plain text in a plain text draft.
   quote: string;
+  // Written and sent as plain text, without formatting and pictures.
+  plainText: boolean;
   // The message that is answered or forwarded, while it is stored here. Its pictures belong to
   // the quote.
   sourceId: number | null;
@@ -163,6 +167,18 @@ export interface Signature {
   forNew: boolean;
   forReplies: boolean;
 }
+// A category of an account, as Outlook keeps them: a name and one of its 25 colours, or none.
+export interface Category {
+  accountId: number;
+  name: string;
+  color: CategoryColor;
+}
+export type CategoryColor = 'none' | `preset${number}`;
+export const CATEGORY_COLORS = 25;
+export const MAX_CATEGORY_NAME = 255;
+// More than any mailbox has. A message with more keeps the first ones here.
+export const MAX_CATEGORIES = 100;
+
 export const MAX_SIGNATURE_NAME = 100;
 export const MAX_SIGNATURE_HTML = 200_000;
 export const MAX_SIGNATURES = 100;
@@ -172,6 +188,13 @@ export const UNDO_SEND_SETTING = 'undoSend';
 export const UNDO_SEND_CHOICES = [0, 5, 10] as const;
 export const DEFAULT_UNDO_SEND = 5;
 export const MAX_UNDO_SEND = 10;
+
+// How new mail is written, the setting "ui.composeFormat": as HTML or as plain text. Answers
+// to plain text mail are plain text either way.
+export const COMPOSE_FORMAT_SETTING = 'composeFormat';
+export type ComposeFormat = 'html' | 'text';
+// Whether the reading pane shows mail as plain text, the setting "ui.readPlain": "on" or "off".
+export const READ_PLAIN_SETTING = 'readPlain';
 
 // How much of the text of mail this computer keeps, the setting "ui.offline": that of the last
 // 30 days, of the last year, or all of it. Older mail brings its text when it is opened.
@@ -222,6 +245,8 @@ export interface ConversationSummary {
   unreadCount: number;
   isFlagged: boolean;
   hasAttachments: boolean;
+  // The categories of its messages, each once.
+  categories: string[];
   // Who wrote in the conversation, newest first, each once.
   senders: Address[];
   // A draft written here belongs to it.
@@ -326,6 +351,14 @@ export type CoreRequests = {
 
   'messages.setRead': { params: { ids: number[]; isRead: boolean }; result: undefined };
   'messages.setFlagged': { params: { ids: number[]; isFlagged: boolean }; result: undefined };
+  // The categories of every account.
+  'categories.list': { params: undefined; result: Category[] };
+  // Gives messages a category of their account, or takes it away.
+  'messages.setCategory': {
+    params: { ids: number[]; name: string; on: boolean };
+    result: undefined;
+  };
+  'messages.clearCategories': { params: { ids: number[] }; result: undefined };
   // Moves messages to a folder of their own account.
   'messages.move': { params: { ids: number[]; folderId: number }; result: undefined };
   // Moves messages to the folder with this role in their account: delete, archive, junk and
@@ -343,6 +376,12 @@ export type CoreRequests = {
   'drafts.open': { params: { id: number }; result: Draft | null };
   // Stores what the user wrote. It goes to the provider in the background.
   'drafts.save': { params: { id: number; content: DraftContent }; result: undefined };
+  // Writes the draft as plain text or as HTML from now on, after storing what the user wrote.
+  // Returns the draft as it is then, or null when it is no draft (any more).
+  'drafts.setFormat': {
+    params: { id: number; plainText: boolean; content: DraftContent };
+    result: Draft | null;
+  };
   // The editor closed, with what it had not saved yet. A draft nobody wrote in is removed.
   'drafts.close': { params: { id: number; content?: DraftContent }; result: undefined };
   // Throws a draft away: to Deleted Items, or for good when the provider never had it.
@@ -388,6 +427,7 @@ export type CoreEvents = {
   'messages.changed': { folderIds: number[] };
   'settings.changed': undefined;
   'signatures.changed': undefined;
+  'categories.changed': undefined;
   'sync.changed': AccountSyncStatus[];
   // The provider refused to send a message. It is a draft again, with the reason.
   'drafts.refused': { id: number };

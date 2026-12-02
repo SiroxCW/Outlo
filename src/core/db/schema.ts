@@ -447,4 +447,34 @@ export const MIGRATIONS: string[] = [
   ) STRICT;
   CREATE INDEX signatures_by_account ON signatures(account_id);
   `,
+  // How a draft is written. For 'text', text and quote hold plain text instead of HTML.
+  `
+  ALTER TABLE drafts ADD COLUMN format TEXT NOT NULL DEFAULT 'html'
+    CHECK (format IN ('html', 'text'));
+  `,
+  // Categories. messages.categories holds the names of a message's categories as a JSON array.
+  // The table holds the categories of each account, with Outlook's colour ('preset0' to
+  // 'preset24', or 'none'); position keeps the provider's order. Folders of a provider are read
+  // again from the start, to learn the categories of the mail already here. The demo accounts
+  // get categories of their own.
+  `
+  ALTER TABLE messages ADD COLUMN categories TEXT NOT NULL DEFAULT '[]';
+  CREATE TABLE categories (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    name TEXT NOT NULL COLLATE NOCASE,
+    color TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    PRIMARY KEY (account_id, name)
+  ) STRICT;
+  INSERT INTO categories (account_id, name, color, position)
+    SELECT a.id, c.name, c.color, c.position FROM accounts a, (
+      SELECT 'Important' AS name, 'preset0' AS color, 0 AS position
+      UNION ALL SELECT 'Follow up', 'preset1', 1
+      UNION ALL SELECT 'Personal', 'preset4', 2
+      UNION ALL SELECT 'Travel', 'preset5', 3
+      UNION ALL SELECT 'Work', 'preset7', 4
+      UNION ALL SELECT 'Family', 'preset8', 5) c
+    WHERE a.provider = 'demo';
+  UPDATE folders SET sync_link = NULL, sync_pending = 1 WHERE remote_id IS NOT NULL;
+  `,
 ];

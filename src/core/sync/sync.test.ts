@@ -35,6 +35,7 @@ function createSync(offline?: () => OfflineChoice): AccountSync {
     offline,
     events: {
       foldersChanged: () => events.push('folders'),
+      categoriesChanged: () => events.push('categories'),
       messagesChanged: (ids) => events.push(`messages:${ids.join(',')}`),
       statusChanged: () => events.push('status'),
       sendRefused: (ids) => events.push(`refused:${ids.join(',')}`),
@@ -632,6 +633,128 @@ describe('changes made here', () => {
   });
 });
 
+describe('categories', () => {
+  const localId = (remoteId: string) =>
+    store
+      .listMessages(folder('Posteingang').id, 'all', 0, 500)
+      .messages.find((message) => store.getRemoteMessage(message.id)?.remoteId === remoteId)!.id;
+
+  it('takes the categories of the mailbox and of each message, and their changes', async () => {
+    graph.categories = [
+      { displayName: 'Blue category', color: 'preset7' },
+      { displayName: 'Customers', color: 'preset24' },
+      { displayName: 'customers', color: 'preset1' },
+      { displayName: 'Odd', color: 'preset25' },
+      { displayName: '' },
+    ];
+    const id = graph.addMessage(inbox, { categories: ['Customers', 'Old one', 'CUSTOMERS', 7] });
+    const plain = graph.addMessage(inbox);
+    const selected: string[] = [];
+    graph.intercept = (url) => {
+      const fields = url.searchParams.get('$select');
+      if (url.pathname.endsWith('/messages/delta') && fields) selected.push(fields);
+      return undefined;
+    };
+    const sync = createSync();
+    await settle(sync);
+    // The server only sends the categories of a message when asked for them.
+    expect(selected.length).toBeGreaterThan(0);
+    expect(selected.every((fields) => fields.split(',').includes('categories'))).toBe(true);
+
+    expect(events).toContain('categories');
+    expect(store.listCategories()).toEqual([
+      { accountId, name: 'Blue category', color: 'preset7' },
+      { accountId, name: 'Customers', color: 'preset24' },
+      { accountId, name: 'Odd', color: 'none' },
+    ]);
+    expect(store.getMessage(localId(id))!.categories).toEqual(['Customers', 'Old one']);
+    expect(store.getMessage(localId(plain))!.categories).toEqual([]);
+
+    // Changed elsewhere: the list after its time, a message with the next check.
+    graph.categories = [{ displayName: 'Customers', color: 'preset4' }];
+    graph.updateMessage(inbox, plain, { categories: ['Customers'] });
+    graph.updateMessage(inbox, id, { categories: [] });
+    events = [];
+    now += 6 * MINUTE;
+    await settle(sync);
+    expect(events).toContain('categories');
+    expect(store.listCategories()).toEqual([{ accountId, name: 'Customers', color: 'preset4' }]);
+    expect(store.getMessage(localId(plain))!.categories).toEqual(['Customers']);
+    expect(store.getMessage(localId(id))!.categories).toEqual([]);
+
+    // Unchanged: no event.
+    events = [];
+    now += 6 * MINUTE;
+    await settle(sync);
+    expect(events).not.toContain('categories');
+  });
+
+  it('goes on with the mail when the categories cannot be read', async () => {
+    graph.addMessage(inbox);
+    graph.intercept = (url) =>
+      url.pathname.endsWith('/masterCategories')
+        ? new Response(JSON.stringify({ error: { code: 'ErrorAccessDenied', message: 'No' } }), {
+            status: 403,
+          })
+        : undefined;
+    const sync = createSync();
+    await settle(sync);
+    expect(sync.status().state).toBe('idle');
+    expect(subjects('Posteingang')).toHaveLength(1);
+    expect(store.listCategories()).toEqual([]);
+  });
+
+  it('sends categories set here, keeps them while the server does not know them, and undoes a refusal', async () => {
+    graph.categories = [
+      { displayName: 'Customers', color: 'preset0' },
+      { displayName: 'Travel', color: 'preset5' },
+    ];
+    const id = graph.addMessage(inbox, { categories: ['Customers'] });
+    const sync = createSync();
+    await settle(sync);
+    const message = localId(id);
+
+    graph.intercept = (_url, method) =>
+      method === 'PATCH' ? new Response('{}', { status: 503 }) : undefined;
+    expect(store.setCategory([message], 'travel', true)).toEqual([folder('Posteingang').id]);
+    expect(store.getMessage(message)!.categories).toEqual(['Customers', 'Travel']);
+    await sync.stepSafely();
+    // The server reports the message as it has it. What was set here stays.
+    graph.updateMessage(inbox, id, { subject: 'Changed' });
+    now += 6 * MINUTE;
+    await settle(sync);
+    expect(store.getMessage(message)).toMatchObject({
+      subject: 'Changed',
+      categories: ['Customers', 'Travel'],
+    });
+
+    graph.intercept = undefined;
+    now += MINUTE;
+    await settle(sync);
+    expect(graph.find(id)!.categories).toEqual(['Customers', 'Travel']);
+    expect(store.hasOperations(accountId)).toBe(false);
+
+    // Set and taken away again before it went: nothing to send.
+    graph.requests.length = 0;
+    store.setCategory([message], 'Customers', false);
+    store.setCategory([message], 'Customers', true);
+    expect(store.hasOperations(accountId)).toBe(false);
+    expect(store.getMessage(message)!.categories).toEqual(['Travel', 'Customers']);
+
+    graph.intercept = (_url, method) =>
+      method === 'PATCH'
+        ? new Response(JSON.stringify({ error: { code: 'ErrorAccessDenied', message: 'No' } }), {
+            status: 403,
+          })
+        : undefined;
+    store.clearCategories([message]);
+    expect(store.getMessage(message)!.categories).toEqual([]);
+    await sync.stepSafely();
+    expect(store.getMessage(message)!.categories).toEqual(['Travel', 'Customers']);
+    expect(store.hasOperations(accountId)).toBe(false);
+  });
+});
+
 describe('moves made here', () => {
   const stored = (name: string) => store.listMessages(folder(name).id, 'all', 0, 500).messages;
   const idOf = (name: string, subject: string) =>
@@ -1099,6 +1222,18 @@ describe('drafts written here', () => {
 
   beforeEach(() => {
     graph.addFolder('Gelöschte Elemente', { wellKnown: 'deleteditems' });
+  });
+
+  it('makes a draft in plain text at the provider as plain text', async () => {
+    const sync = createSync();
+    await settle(sync);
+    const { id } = store.createDraft({ kind: 'new', accountId }, now, true)!;
+    store.saveDraft(id, content('Hi Anna,\n\nsee <you>'));
+    await settle(sync);
+    expect(graph.body(remoteIdOf(id)!)).toEqual({
+      contentType: 'text',
+      content: 'Hi Anna,\n\nsee <you>',
+    });
   });
 
   it('makes a draft at the provider once it has text, and saves later versions over it', async () => {

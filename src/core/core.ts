@@ -1,9 +1,11 @@
 import { writeFile } from 'node:fs/promises';
 import {
+  COMPOSE_FORMAT_SETTING,
   CONTENT_ID,
   DEFAULT_OFFLINE,
   DEFAULT_UNDO_SEND,
   MAX_ATTACHMENT_SIZE,
+  MAX_CATEGORY_NAME,
   MAX_DRAFT_TEXT,
   MAX_FILES_AT_ONCE,
   MAX_IDS_PER_COMMAND,
@@ -314,6 +316,32 @@ export function createCore(options: CoreOptions) {
         return undefined;
       },
 
+      'categories.list': () => store.listCategories(),
+
+      'messages.setCategory': (params) => {
+        const input = check.record(params, 'params');
+        const name = check.text(input.name, 'name', MAX_CATEGORY_NAME);
+        if (name.trim() === '') throw new Error('name must not be empty');
+        const folderIds = store.setCategory(
+          check.idList(input.ids, 'ids', MAX_IDS_PER_COMMAND),
+          name,
+          check.boolean(input.on, 'on'),
+        );
+        announce(folderIds, false);
+        engine?.sendChanges();
+        return undefined;
+      },
+
+      'messages.clearCategories': (params) => {
+        const input = check.record(params, 'params');
+        const folderIds = store.clearCategories(
+          check.idList(input.ids, 'ids', MAX_IDS_PER_COMMAND),
+        );
+        announce(folderIds, false);
+        engine?.sendChanges();
+        return undefined;
+      },
+
       'messages.move': (params) => {
         const input = check.record(params, 'params');
         const folderIds = store.moveMessages(
@@ -343,6 +371,8 @@ export function createCore(options: CoreOptions) {
           kind === 'new'
             ? { kind, accountId: check.id(input.accountId, 'accountId') }
             : { kind, messageId: check.id(input.messageId, 'messageId') },
+          Date.now(),
+          store.getSetting(`${UI_SETTINGS}${COMPOSE_FORMAT_SETTING}`) === 'text',
         );
         if (created) announce(created.folderIds, true);
         return created?.id ?? null;
@@ -363,6 +393,19 @@ export function createCore(options: CoreOptions) {
         announce(folderIds, false);
         if (folderIds.length > 0) engine?.sendChanges();
         return undefined;
+      },
+
+      'drafts.setFormat': (params) => {
+        const input = check.record(params, 'params');
+        const id = check.id(input.id, 'id');
+        const folderIds = store.setDraftFormat(
+          id,
+          check.boolean(input.plainText, 'plainText'),
+          draftContent(input.content),
+        );
+        announce(folderIds, false);
+        if (folderIds.length > 0) engine?.sendChanges();
+        return store.getDraft(id);
       },
 
       'drafts.close': (params) => {
@@ -659,6 +702,7 @@ export function createCore(options: CoreOptions) {
         offline: keptOffline,
         events: {
           foldersChanged: () => server.emit('folders.changed', undefined),
+          categoriesChanged: () => server.emit('categories.changed', undefined),
           messagesChanged: (folderIds) => server.emit('messages.changed', { folderIds }),
           statusChanged: () => engine && server.emit('sync.changed', engine.status()),
           sendRefused: (ids) => ids.forEach((id) => server.emit('drafts.refused', { id })),

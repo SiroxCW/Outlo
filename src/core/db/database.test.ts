@@ -351,6 +351,38 @@ describe('schema', () => {
     expect(found).toEqual({ n: 1 });
   });
 
+  it('upgrades a version 17 database: no categories yet, folders read again, demo categories', () => {
+    const db = new DatabaseSync(':memory:');
+    migrate(db, MIGRATIONS.slice(0, 17));
+    db.exec(`
+      INSERT INTO accounts (id, provider, email, display_name)
+      VALUES (1, 'graph', 'a', 'A'), (2, 'demo', 'b', 'B');
+      INSERT INTO folders (id, account_id, name, remote_id, sync_link, sync_pending)
+      VALUES (1, 1, 'Inbox', 'r1', 'link', 0), (2, 2, 'Inbox', NULL, NULL, 0);
+      INSERT INTO messages (id, account_id, folder_id, remote_id, received_at)
+      VALUES (1, 1, 1, 'm1', 5), (2, 2, 2, NULL, 5);
+    `);
+    migrate(db);
+    expect(db.prepare('SELECT id, categories FROM messages').all()).toEqual([
+      { id: 1, categories: '[]' },
+      { id: 2, categories: '[]' },
+    ]);
+    expect(db.prepare('SELECT id, sync_link, sync_pending FROM folders').all()).toEqual([
+      { id: 1, sync_link: null, sync_pending: 1 },
+      { id: 2, sync_link: null, sync_pending: 0 },
+    ]);
+    expect(
+      db.prepare('SELECT account_id, name, color FROM categories ORDER BY position').all(),
+    ).toEqual([
+      { account_id: 2, name: 'Important', color: 'preset0' },
+      { account_id: 2, name: 'Follow up', color: 'preset1' },
+      { account_id: 2, name: 'Personal', color: 'preset4' },
+      { account_id: 2, name: 'Travel', color: 'preset5' },
+      { account_id: 2, name: 'Work', color: 'preset7' },
+      { account_id: 2, name: 'Family', color: 'preset8' },
+    ]);
+  });
+
   it('does not allow the same account of a provider twice', () => {
     const db = new DatabaseSync(':memory:');
     migrate(db);

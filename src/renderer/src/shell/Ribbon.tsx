@@ -39,6 +39,8 @@ import {
   ShieldErrorRegular,
   SignatureRegular,
   TagRegular,
+  TextFontRegular,
+  TextTRegular,
   BeakerRegular,
   WindowRegular,
 } from '@fluentui/react-icons';
@@ -48,6 +50,7 @@ import { useSignatures } from '../core/useSignatures';
 import { t } from '../i18n';
 import { withKeys, type Command } from './shortcuts';
 import type { ComposeActions } from '../mail/composeActions';
+import { CategoryMenuList } from '../mail/categories';
 import type { MailActions } from '../mail/mailActions';
 import { moveTargets } from '../mail/picking';
 import { THEME_CHOICES, THEME_LABELS, type ThemeChoice } from '../theme';
@@ -132,7 +135,7 @@ interface RibbonProps {
   onPrint: (() => void) | undefined;
 }
 
-type RibbonTab = 'home' | 'view' | 'insert';
+type RibbonTab = 'home' | 'view' | 'insert' | 'options';
 
 function Group({ label, children }: { label: string; children: ReactNode }) {
   const styles = useStyles();
@@ -298,7 +301,8 @@ export function Ribbon(props: RibbonProps) {
   const styles = useStyles();
   const [chosen, setTab] = useState<RibbonTab>('home');
   // The Move menu opened by its key shows on the Home tab.
-  const tab = props.moveOpen || (chosen === 'insert' && !props.compose) ? 'home' : chosen;
+  const drafting = chosen === 'insert' || chosen === 'options';
+  const tab = props.moveOpen || (drafting && !props.compose) ? 'home' : chosen;
   const { actions, compose } = props;
   const { marks } = actions;
   const respond = actions.respond;
@@ -321,6 +325,7 @@ export function Ribbon(props: RibbonProps) {
           <Tab value="home">{t('tab.home')}</Tab>
           <Tab value="view">{t('tab.view')}</Tab>
           {compose && <Tab value="insert">{t('tab.insert')}</Tab>}
+          {compose && <Tab value="options">{t('tab.options')}</Tab>}
         </TabList>
       </div>
 
@@ -400,7 +405,21 @@ export function Ribbon(props: RibbonProps) {
               keys={['read', 'unread']}
             />
             <div className={styles.column}>
-              <Small label={t('ribbon.categorize')} icon={<TagRegular />} />
+              <Menu>
+                <MenuTrigger disableButtonEnhancement>
+                  <Button
+                    className={styles.small}
+                    appearance="subtle"
+                    icon={<TagRegular />}
+                    disabled={!actions.categories}
+                  >
+                    {t('ribbon.categorize')}
+                  </Button>
+                </MenuTrigger>
+                <MenuPopover>
+                  <CategoryMenuList actions={actions} />
+                </MenuPopover>
+              </Menu>
               <Small
                 label={t('ribbon.flag')}
                 icon={marks?.isFlagged ? <FlagFilled /> : <FlagRegular />}
@@ -439,7 +458,7 @@ export function Ribbon(props: RibbonProps) {
             <Large
               label={t('ribbon.link')}
               icon={<LinkRegular />}
-              onClick={compose.insertLink}
+              onClick={compose.plainText ? undefined : compose.insertLink}
               keys={['link']}
             />
           </Group>
@@ -447,7 +466,19 @@ export function Ribbon(props: RibbonProps) {
             <Large
               label={t('ribbon.pictures')}
               icon={<ImageRegular />}
-              onClick={compose.insertPictures}
+              onClick={compose.plainText ? undefined : compose.insertPictures}
+            />
+          </Group>
+        </div>
+      )}
+
+      {tab === 'options' && compose && (
+        <div className={styles.ribbon}>
+          <Group label={t('ribbon.format')}>
+            <Large
+              label={compose.plainText ? t('ribbon.toHtml') : t('ribbon.toPlain')}
+              icon={compose.plainText ? <TextFontRegular /> : <TextTRegular />}
+              onClick={compose.switchFormat}
             />
           </Group>
         </div>

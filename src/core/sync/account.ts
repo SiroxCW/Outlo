@@ -10,6 +10,7 @@ import { createLog } from '@shared/log';
 import { GraphError, OfflineError, SignInNeededError, type GraphClient } from '../graph/client';
 import type { MailStore, SyncFolder } from '../mail/store';
 import { fetchBody } from './bodies';
+import { fetchCategories } from './categories';
 import { sendDrafts } from './drafts';
 import { fetchFolders, fetchRoles, toRemoteFolders } from './folders';
 import { syncMessagePage } from './messages';
@@ -22,6 +23,7 @@ const OFTEN_INTERVAL = 30 * SECOND;
 const OTHER_INTERVAL = 5 * MINUTE;
 const FOLDER_LIST_INTERVAL = 5 * MINUTE;
 const ROLES_INTERVAL = 60 * MINUTE;
+const CATEGORIES_INTERVAL = 5 * MINUTE;
 const DAY = 24 * 60 * MINUTE;
 const PREFETCH_BATCH = 50;
 const OFFLINE_DAYS = { month: 30, year: 365 };
@@ -37,6 +39,7 @@ const PRIORITY: (FolderRole | null)[] = ['inbox', 'sent', 'drafts', 'archive', n
 
 export interface SyncEvents {
   foldersChanged(): void;
+  categoriesChanged(): void;
   messagesChanged(folderIds: number[]): void;
   statusChanged(): void;
   // The provider refused to send these messages.
@@ -74,6 +77,7 @@ export class AccountSync {
   private roles: Map<string, FolderRole> | undefined;
   private rolesAt = 0;
   private foldersAt: number | undefined;
+  private categoriesAt: number | undefined;
   private readonly hiddenChildren = new Map<string, number>();
   private readonly checkedAt = new Map<number, number>();
   private bodyQueue: { id: number; remoteId: string }[] = [];
@@ -154,6 +158,7 @@ export class AccountSync {
   // Checks everything for news now, also after an error.
   syncNow(): void {
     this.foldersAt = undefined;
+    this.categoriesAt = undefined;
     this.checkedAt.clear();
     this.woken = true;
     this.wakeUp?.();
@@ -218,6 +223,19 @@ export class AccountSync {
     }
   }
 
+  private async fetchCategories(): Promise<void> {
+    const { accountId, client, store, events } = this.options;
+    try {
+      if (store.saveCategories(accountId, await fetchCategories(client))) {
+        events.categoriesChanged();
+      }
+    } catch (error) {
+      // Mail works without them. A refusal, as without the permission, waits for the next try.
+      if (!(error instanceof GraphError) || error.status < 400 || error.status >= 500) throw error;
+      log.warn('The categories could not be fetched', { account: accountId }, error);
+    }
+  }
+
   // One step is at most one round of requests for the folder list or one page of headers.
   // Returns 0 when more work is waiting, otherwise the time until the next check is due.
   async step(): Promise<number> {
@@ -260,6 +278,11 @@ export class AccountSync {
         changed,
       });
       this.foldersAt = now;
+      // The categories come with the folder list, but not every time it comes.
+      if (this.categoriesAt === undefined || now - this.categoriesAt >= CATEGORIES_INTERVAL) {
+        this.categoriesAt = now;
+        await this.fetchCategories();
+      }
       return 0;
     }
 

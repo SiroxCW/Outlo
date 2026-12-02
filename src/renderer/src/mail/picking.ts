@@ -39,6 +39,17 @@ export const rowUnread = (row: PickedRow) => {
 
 export const rowFlagged = (row: PickedRow) => summary(row)?.isFlagged ?? row.entry.isFlagged;
 
+export const rowCategories = (row: PickedRow) => summary(row)?.categories ?? row.entry.categories;
+
+// The categories every row shows, and whether any row shows one. Names count whatever their case.
+export function categoriesOf(rows: readonly PickedRow[]): { all: string[]; any: boolean } {
+  const [first, ...others] = rows.map(rowCategories);
+  const all = (first ?? []).filter((name) =>
+    others.every((list) => list.some((entry) => entry.toLowerCase() === name.toLowerCase())),
+  );
+  return { all, any: rows.some((row) => rowCategories(row).length > 0) };
+}
+
 // What the ribbon shows for picked rows: read when all are, flagged when all are. A click then
 // changes all of them the other way.
 export function marksOf(rows: readonly PickedRow[]): { isRead: boolean; isFlagged: boolean } {
@@ -56,6 +67,12 @@ export type Reach = 'own' | 'folder' | 'conversation';
 
 export const READ_REACH: Record<'read' | 'unread', Reach> = { read: 'folder', unread: 'own' };
 export const FLAG_REACH: Record<'flag' | 'unflag', Reach> = { flag: 'own', unflag: 'conversation' };
+// A category goes to the messages of the conversation in the folder, and goes away from every
+// message the row shows it for.
+export const CATEGORY_REACH: Record<'add' | 'remove', Reach> = {
+  add: 'folder',
+  remove: 'conversation',
+};
 
 // Splits a long list of IDs into the parts one command takes.
 export function inParts<T>(items: readonly T[], size = MAX_IDS_PER_COMMAND): T[][] {

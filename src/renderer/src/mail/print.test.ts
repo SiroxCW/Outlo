@@ -27,6 +27,7 @@ function message(fields: Partial<Message> = {}): Message {
     hasAttachments: false,
     importance: 'normal',
     isDraft: false,
+    categories: [],
     body: { contentType: 'html', content: '<p>See you <b>at noon</b></p>' },
     attachments: [],
     inlineImages: [],

@@ -28,6 +28,7 @@ import {
   type NewFile,
   type SendRefusal,
 } from '@shared/api';
+import { htmlToPlainText, plainTextToHtml } from '@shared/plain-text';
 import { useCoreEvents } from '../core/events';
 import { t } from '../i18n';
 import { isValidAddress } from './addresses';
@@ -42,7 +43,7 @@ import { RecipientField } from './RecipientField';
 import { commandOf, withKeys } from '../shell/shortcuts';
 import { prepareMail } from './sanitize';
 import { FormatBar } from './FormatBar';
-import { mailTextKit } from './textKit';
+import { mailTextKit, plainTextKit } from './textKit';
 
 // A draft is saved this long after the user stopped typing, and at the latest this long after
 // the first change that was not saved.
@@ -108,6 +109,7 @@ const useStyles = makeStyles({
     ':focus': { borderBottomColor: tokens.colorBrandStroke1 },
   },
   toolbar: { padding: '6px 20px 0' },
+  plainNote: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
   // Alone in the pane, the text scrolls inside the card.
   body: { display: 'flex', flexDirection: 'column' },
   scroll: { flexGrow: 1, minHeight: 0, overflowY: 'auto' },
@@ -256,6 +258,16 @@ function textHtml(editor: Editor): string {
   return container.innerHTML;
 }
 
+// The text of a plain text draft: a line for each paragraph.
+function plainTextOf(editor: Editor): string {
+  return editor.getText({ blockSeparator: '\n' }).replace(/\u00a0/g, ' ');
+}
+
+// What would be lost by writing a draft in plain text: formatting, links and pictures in the
+// text, and the look of the earlier message below it.
+const losesFormatting = (html: string, quote: string) =>
+  quote !== '' || /<(?!\/?(p|br)\b)[a-z]/i.test(html);
+
 // A file a picture of pasted HTML came as.
 function pastedFile(src: string): NewFile | null {
   const match = /^data:(image\/[a-z+.-]+);base64,([a-z0-9+/=\s]+)$/i.exec(src);
@@ -298,15 +310,17 @@ export function Compose({ id, size, dark, showFrom, ownAddresses, onClosed }: Co
     const text = loaded.draft ? t('compose.unavailable') : t('compose.gone');
     return <div className={mergeClasses(card, styles.gone)}>{text}</div>;
   }
+  // A draft in another format starts a new editor, which knows other formatting.
   return (
     <DraftEditor
-      key={id}
+      key={`${id}-${loaded.draft.plainText ? 'text' : 'html'}`}
       draft={loaded.draft}
       size={size}
       dark={dark}
       showFrom={showFrom}
       ownAddresses={ownAddresses}
       onClosed={onClosed}
+      onFormat={(draft) => setLoaded({ id, draft })}
     />
   );
 }
@@ -315,10 +329,23 @@ type Fields = Omit<DraftContent, 'text'>;
 
 interface DraftEditorProps extends Omit<ComposeProps, 'id'> {
   draft: Draft;
+  // The draft is written in the other format now.
+  onFormat(draft: Draft): void;
 }
 
-function DraftEditor({ draft, size, dark, showFrom, ownAddresses, onClosed }: DraftEditorProps) {
+function DraftEditor({
+  draft,
+  size,
+  dark,
+  showFrom,
+  ownAddresses,
+  onClosed,
+  onFormat,
+}: DraftEditorProps) {
   const styles = useStyles();
+  const plain = draft.plainText;
+  // The question before plain text takes the formatting away.
+  const [askPlain, setAskPlain] = useState(false);
   const [values, setValues] = useState<Fields>(() => ({
     to: draft.to,
     cc: draft.cc,
@@ -402,23 +429,27 @@ function DraftEditor({ draft, size, dark, showFrom, ownAddresses, onClosed }: Dr
   };
 
   const editor = useEditor({
-    extensions: [
-      mailTextKit(),
-      Picture.configure({
-        resolve: (src) => {
-          if (!/^cid:/i.test(src)) return undefined;
-          const id = src.slice(4);
-          return pictures.get(id) ?? pictures.get(decodeURIComponent(id));
-        },
-      }),
-    ],
-    content: draft.text,
+    extensions: plain
+      ? [plainTextKit()]
+      : [
+          mailTextKit(),
+          Picture.configure({
+            resolve: (src) => {
+              if (!/^cid:/i.test(src)) return undefined;
+              const id = src.slice(4);
+              return pictures.get(id) ?? pictures.get(decodeURIComponent(id));
+            },
+          }),
+        ],
+    content: plain ? plainTextToHtml(draft.text) : draft.text,
     // Answers start in the text, a new mail in the To line.
     autofocus: draft.kind === 'reply' || draft.kind === 'replyAll' ? 'start' : false,
     editorProps: {
       attributes: { 'aria-label': t('compose.text'), role: 'textbox' },
-      // Pictures in pasted or dropped HTML become pictures of the mail.
-      transformPastedHTML: (html) => handle.current?.pastedHTML(html) ?? html,
+      // Pictures in pasted or dropped HTML become pictures of the mail. In plain text, pasted
+      // HTML comes as the plain text it would be sent as.
+      transformPastedHTML: (html) =>
+        plain ? plainTextToHtml(htmlToPlainText(html)) : (handle.current?.pastedHTML(html) ?? html),
       // Files alone: pictures go into the text, other files are attached, as in Outlook.
       handlePaste: (_view, event) => {
         const files = [...(event.clipboardData?.files ?? [])];
@@ -435,7 +466,7 @@ function DraftEditor({ draft, size, dark, showFrom, ownAddresses, onClosed }: Dr
       },
     },
     onUpdate: ({ editor: current }) => {
-      text.current = textHtml(current);
+      text.current = plain ? plainTextOf(current) : textHtml(current);
       changed();
     },
   });
@@ -505,6 +536,7 @@ function DraftEditor({ draft, size, dark, showFrom, ownAddresses, onClosed }: Dr
   // to show in the text is attached instead.
   const insertPictures = (files: File[], at?: number) => {
     if (!editor || closed.current || files.length === 0) return;
+    if (plain) return attach(files);
     const large = files.filter((file) => file.size > MAX_PICTURE_SIZE);
     if (large.length > 0) {
       attach(large);
@@ -535,8 +567,8 @@ function DraftEditor({ draft, size, dark, showFrom, ownAddresses, onClosed }: Dr
   useEffect(() => {
     handle.current = {
       files: (files, at) => {
-        attach(files.filter((file) => !isPicture(file)));
-        insertPictures(files.filter(isPicture), at);
+        attach(files.filter((file) => plain || !isPicture(file)));
+        if (!plain) insertPictures(files.filter(isPicture), at);
       },
       // Pictures copied in this draft come back as the same ones. Pictures as data, also those of
       // another draft, become pictures of the mail. Others by "cid:" are not here.
@@ -606,7 +638,7 @@ function DraftEditor({ draft, size, dark, showFrom, ownAddresses, onClosed }: Dr
 
   // A link changes as a whole, also when only a part of it is selected.
   const openLink = () => {
-    if (!editor || closed.current) return;
+    if (!editor || closed.current || plain) return;
     const href = editor.getAttributes('link').href as string | undefined;
     if (href) editor.chain().extendMarkRange('link').run();
     const { from, to } = editor.state.selection;
@@ -645,11 +677,42 @@ function DraftEditor({ draft, size, dark, showFrom, ownAddresses, onClosed }: Dr
     editor.chain().focus().setTextSelection(target).unsetLink().setTextSelection(target.to).run();
   };
 
+  // Writes the draft in the other format, after saving what the editor has. Plain text asks
+  // first when it would take formatting away.
+  const switchFormat = async (confirmed = false) => {
+    if (closed.current) return;
+    if (!plain && !confirmed && losesFormatting(text.current, draft.quote)) {
+      setAskPlain(true);
+      return;
+    }
+    closed.current = true;
+    window.clearTimeout(timer.current);
+    const next = content();
+    const wasDirty = dirty.current;
+    dirty.current = false;
+    await queue.current;
+    const switched = await window.outlo
+      .request('drafts.setFormat', { id: draft.id, plainText: !plain, content: next })
+      .catch(() => undefined);
+    if (switched && switched.plainText !== plain) {
+      onFormat(switched);
+      return;
+    }
+    closed.current = false;
+    dirty.current = wasDirty;
+    if (switched === undefined) setNotice(t('compose.formatFailed'));
+  };
+
   // The ribbon reaches the draft through these, always with what the editor has now.
-  const insertSignature = (html: string) => editor?.chain().focus().insertContent(html).run();
-  const latest = useRef({ insertLink: openLink, insertSignature });
+  const insertSignature = (html: string) =>
+    editor
+      ?.chain()
+      .focus()
+      .insertContent(plain ? plainTextToHtml(htmlToPlainText(html)) : html)
+      .run();
+  const latest = useRef({ insertLink: openLink, insertSignature, switchFormat });
   useEffect(() => {
-    latest.current = { insertLink: openLink, insertSignature };
+    latest.current = { insertLink: openLink, insertSignature, switchFormat };
   });
   const [actions] = useState<ComposeActions>(() => ({
     accountId: draft.accountId,
@@ -657,6 +720,8 @@ function DraftEditor({ draft, size, dark, showFrom, ownAddresses, onClosed }: Dr
     insertPictures: () => pictureInput.current?.click(),
     insertLink: () => latest.current.insertLink(),
     insertSignature: (html) => latest.current.insertSignature(html),
+    plainText: plain,
+    switchFormat: () => void latest.current.switchFormat(),
   }));
   useEffect(() => {
     setActiveCompose(actions);
@@ -686,7 +751,7 @@ function DraftEditor({ draft, size, dark, showFrom, ownAddresses, onClosed }: Dr
     }
     const items = [...event.dataTransfer.items];
     const hasPictures = items.some((item) => item.kind === 'file' && PICTURE_TYPES.test(item.type));
-    setDropping(hasPictures ? 'text' : 'attach');
+    setDropping(hasPictures && !plain ? 'text' : 'attach');
   };
   const drop = (event: DragEvent) => {
     if (!hasFiles(event)) return;
@@ -694,7 +759,7 @@ function DraftEditor({ draft, size, dark, showFrom, ownAddresses, onClosed }: Dr
     setDropping(undefined);
     event.preventDefault();
     const files = [...event.dataTransfer.files];
-    if (!inText(event.target) || !editor) {
+    if (!inText(event.target) || !editor || plain) {
       event.stopPropagation();
       attach(files);
       return;
@@ -772,7 +837,12 @@ function DraftEditor({ draft, size, dark, showFrom, ownAddresses, onClosed }: Dr
       <EditorContent editor={editor} className={styles.editor} />
       {draft.quote &&
         (showQuote ? (
-          <Quote html={draft.quote} imagesOf={draft.sourceId ?? draft.id} dark={dark} />
+          <Quote
+            html={draft.quote}
+            plainText={plain}
+            imagesOf={draft.sourceId ?? draft.id}
+            dark={dark}
+          />
         ) : (
           <Tooltip content={t('compose.showHistory')} relationship="label">
             <Button
@@ -913,7 +983,12 @@ function DraftEditor({ draft, size, dark, showFrom, ownAddresses, onClosed }: Dr
         onOpen={(attachment, action) => void openAttachment(attachment, action)}
         onRemove={removeAttachment}
       />
-      {editor && <FormatBar editor={editor} className={styles.toolbar} />}
+      {editor && !plain && <FormatBar editor={editor} className={styles.toolbar} />}
+      {plain && (
+        <div className={mergeClasses(styles.toolbar, styles.plainNote)}>
+          {t('compose.plainText')}
+        </div>
+      )}
       {size === 'fill' ? (
         <div className={mergeClasses(styles.body, styles.scroll)}>{body}</div>
       ) : (
@@ -948,6 +1023,28 @@ function DraftEditor({ draft, size, dark, showFrom, ownAddresses, onClosed }: Dr
           </DialogSurface>
         </Dialog>
       )}
+      {askPlain && (
+        <Dialog open onOpenChange={(_event, data) => !data.open && setAskPlain(false)}>
+          <DialogSurface>
+            <DialogBody>
+              <DialogTitle>{t('compose.toPlainTitle')}</DialogTitle>
+              <DialogContent>{t('compose.toPlainText')}</DialogContent>
+              <DialogActions>
+                <Button
+                  appearance="primary"
+                  onClick={() => {
+                    setAskPlain(false);
+                    void switchFormat(true);
+                  }}
+                >
+                  {t('compose.toPlainConfirm')}
+                </Button>
+                <Button onClick={() => setAskPlain(false)}>{t('action.cancel')}</Button>
+              </DialogActions>
+            </DialogBody>
+          </DialogSurface>
+        </Dialog>
+      )}
       {linkEdit && (
         <LinkDialog
           initial={linkEdit}
@@ -965,7 +1062,17 @@ function DraftEditor({ draft, size, dark, showFrom, ownAddresses, onClosed }: Dr
 // The earlier message below an answer or forward. It comes from mail, so it is shown like
 // mail: cleaned, in a frame that can run nothing. Its pictures belong to the message it quotes,
 // or, in a draft written elsewhere, to the draft itself.
-function Quote({ html, imagesOf, dark }: { html: string; imagesOf: number; dark: boolean }) {
+function Quote({
+  html,
+  plainText,
+  imagesOf,
+  dark,
+}: {
+  html: string;
+  plainText: boolean;
+  imagesOf: number;
+  dark: boolean;
+}) {
   const styles = useStyles();
   const [inlineImages, setInlineImages] = useState<InlineImage[]>([]);
   useEffect(() => {
@@ -977,7 +1084,7 @@ function Quote({ html, imagesOf, dark }: { html: string; imagesOf: number; dark:
   const prepared = useMemo(
     () =>
       prepareMail(
-        { contentType: 'html', content: html },
+        { contentType: plainText ? 'text' : 'html', content: html },
         {
           inlineImages,
           remoteImages: null,
@@ -987,7 +1094,7 @@ function Quote({ html, imagesOf, dark }: { html: string; imagesOf: number; dark:
           dark,
         },
       ),
-    [html, inlineImages, theme, dark],
+    [html, plainText, inlineImages, theme, dark],
   );
   return (
     <div className={styles.quote}>

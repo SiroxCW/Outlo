@@ -1,4 +1,4 @@
-import type { Address, Importance } from '@shared/api';
+import { MAX_CATEGORIES, MAX_CATEGORY_NAME, type Address, type Importance } from '@shared/api';
 
 // The parts of Graph's answers that the sync reads. Everything can be missing.
 export interface GraphFolder {
@@ -34,7 +34,13 @@ export interface GraphMessage {
   hasAttachments?: boolean;
   inferenceClassification?: string;
   isDraft?: boolean;
+  categories?: unknown[];
   '@removed'?: unknown;
+}
+
+export interface GraphCategory {
+  displayName?: string;
+  color?: string;
 }
 
 export interface GraphPage<Item> {
@@ -60,6 +66,7 @@ export const MESSAGE_FIELDS = [
   'hasAttachments',
   'inferenceClassification',
   'isDraft',
+  'categories',
 ].join(',');
 
 export const FOLDER_FIELDS =
@@ -82,6 +89,7 @@ export interface MessageFields {
   hasAttachments: boolean;
   importance: Importance;
   isDraft: boolean;
+  categories: string[];
 }
 
 export interface RemoteMessage {
@@ -122,5 +130,20 @@ export function toRemoteMessage(message: GraphMessage): RemoteMessage {
     fields.importance = importance === 'high' || importance === 'low' ? importance : 'normal';
   }
   if (message.isDraft !== undefined) fields.isDraft = message.isDraft;
+  if (Array.isArray(message.categories)) fields.categories = categoryNames(message.categories);
   return { remoteId: message.id, fields };
+}
+
+// Names as the provider gives them, each once, whatever the case. Odd entries are left out.
+export function categoryNames(names: readonly unknown[]): string[] {
+  const seen = new Set<string>();
+  const kept: string[] = [];
+  for (const name of names) {
+    if (typeof name !== 'string' || name.trim() === '' || name.length > MAX_CATEGORY_NAME) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key) || kept.length >= MAX_CATEGORIES) continue;
+    seen.add(key);
+    kept.push(name);
+  }
+  return kept;
 }

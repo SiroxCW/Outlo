@@ -15,4 +15,9 @@ export interface MailActions {
   marks: { isRead: boolean; isFlagged: boolean } | undefined;
   setRead(isRead: boolean): void;
   setFlagged(isFlagged: boolean): void;
+  // The account of the messages, the categories all of them have, and whether any has one.
+  // Undefined where nothing is chosen, or the messages belong to several accounts.
+  categories: { accountId: number; all: string[]; any: boolean } | undefined;
+  setCategory(name: string, on: boolean): void;
+  clearCategories(): void;
 }

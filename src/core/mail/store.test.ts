@@ -120,7 +120,13 @@ describe('listMessages', () => {
   });
 
   it('maps all fields of a message', () => {
-    const id = add({ isFlagged: true, hasAttachments: true, importance: 'high', isRead: true });
+    const id = add({
+      isFlagged: true,
+      hasAttachments: true,
+      importance: 'high',
+      isRead: true,
+      categories: ['Customers', 'Travel'],
+    });
     expect(store.listMessages(inbox, 'all', 0, 1).messages[0]).toEqual({
       id,
       accountId,
@@ -137,6 +143,7 @@ describe('listMessages', () => {
       hasAttachments: true,
       importance: 'high',
       isDraft: false,
+      categories: ['Customers', 'Travel'],
     });
   });
 });
@@ -265,6 +272,84 @@ describe('setFlagged', () => {
     expect(store.setFlagged([a], true)).toEqual([]);
     store.setFlagged([a], false);
     expect(store.getMessage(a)!.isFlagged).toBe(false);
+  });
+});
+
+describe('categories', () => {
+  const categoriesOf = (id: number) => store.getMessage(id)!.categories;
+  const due = () =>
+    store
+      .listDueOperations(accountId, Infinity, 10)
+      .map(({ kind, remoteId, value, before }) => ({ kind, remoteId, value, before }));
+
+  beforeEach(() => {
+    store.saveCategories(accountId, [
+      { name: 'Customers', color: 'preset0' },
+      { name: 'Travel', color: 'preset5' },
+    ]);
+  });
+
+  it('keeps the categories of each account in the provider order and tells when they change', () => {
+    const other = store.insertAccount('demo', 'b@x.example', 'B', 1);
+    expect(store.saveCategories(other, [{ name: 'Zoo', color: 'none' }])).toBe(true);
+    expect(store.listCategories()).toEqual([
+      { accountId, name: 'Customers', color: 'preset0' },
+      { accountId, name: 'Travel', color: 'preset5' },
+      { accountId: other, name: 'Zoo', color: 'none' },
+    ]);
+    const same = [
+      { name: 'Customers', color: 'preset0' as const },
+      { name: 'Travel', color: 'preset5' as const },
+    ];
+    expect(store.saveCategories(accountId, same)).toBe(false);
+    expect(store.saveCategories(accountId, [same[0]!, { ...same[1]!, color: 'preset6' }])).toBe(
+      true,
+    );
+    expect(store.saveCategories(accountId, [same[1]!, same[0]!])).toBe(true);
+    expect(store.saveCategories(accountId, [same[1]!])).toBe(true);
+    expect(store.listCategories().map((entry) => entry.name)).toEqual(['Travel', 'Zoo']);
+    // An account that goes takes its categories along.
+    store.removeAccount(other);
+    expect(store.listCategories().map((entry) => entry.name)).toEqual(['Travel']);
+  });
+
+  it('sets a category of the account in its spelling, takes one away and clears all', () => {
+    const a = add();
+    const b = add({ folderId: archive, categories: ['Customers'] });
+    expect(store.setCategory([a, b], 'customers', true)).toEqual([inbox]);
+    expect(categoriesOf(a)).toEqual(['Customers']);
+    expect(store.setCategory([a], 'TRAVEL', true)).toEqual([inbox]);
+    expect(categoriesOf(a)).toEqual(['Customers', 'Travel']);
+    // Not a category of the account.
+    expect(store.setCategory([a], 'Unknown', true)).toEqual([]);
+    expect(store.setCategory([a, b], 'customers', false)).toEqual([inbox, archive]);
+    expect(categoriesOf(a)).toEqual(['Travel']);
+    expect(categoriesOf(b)).toEqual([]);
+    // One the account does not have any more can still be taken away.
+    const c = add({ categories: ['Gone', 'Travel'] });
+    expect(store.clearCategories([a, b, c])).toEqual([inbox]);
+    expect([categoriesOf(a), categoriesOf(c)]).toEqual([[], []]);
+    // Mail of the demo has no provider to tell.
+    expect(due()).toEqual([]);
+  });
+
+  it('queues changes of mail of a provider and puts back what it had when one is refused', () => {
+    const a = add({ categories: ['Travel'] });
+    db.prepare('UPDATE messages SET remote_id = ? WHERE id = ?').run('remote-a', a);
+    store.setCategory([a], 'Customers', true);
+    store.setCategory([a], 'Travel', false);
+    expect(due()).toEqual([
+      {
+        kind: 'categories',
+        remoteId: 'remote-a',
+        value: '["Customers"]',
+        before: '["Travel"]',
+      },
+    ]);
+    const [operation] = store.listDueOperations(accountId, Infinity, 10);
+    expect(store.undoOperation(operation!)).toEqual([inbox]);
+    expect(categoriesOf(a)).toEqual(['Travel']);
+    expect(due()).toEqual([]);
   });
 });
 
@@ -708,12 +793,36 @@ describe('conversations', () => {
   it('sums up the conversation for the row', () => {
     const thread = store.insertThread(accountId);
     const anna = { name: 'Anna Berg', address: 'anna@x.example' };
-    add({ threadId: thread, receivedAt: 100, from: anna, isRead: true, hasAttachments: true });
-    add({ threadId: thread, receivedAt: 200, from: { name: 'Ben', address: 'ben@x.example' } });
-    add({ threadId: thread, receivedAt: 300, from: { ...anna, address: 'ANNA@x.example' } });
-    add({ threadId: thread, folderId: sent, receivedAt: 250, isRead: false, isFlagged: true });
+    add({
+      threadId: thread,
+      receivedAt: 100,
+      from: anna,
+      isRead: true,
+      hasAttachments: true,
+      categories: ['Blue'],
+    });
+    add({
+      threadId: thread,
+      receivedAt: 200,
+      from: { name: 'Ben', address: 'ben@x.example' },
+      categories: ['Travel'],
+    });
+    add({
+      threadId: thread,
+      receivedAt: 300,
+      from: { ...anna, address: 'ANNA@x.example' },
+      categories: ['travel', 'Red'],
+    });
+    add({
+      threadId: thread,
+      folderId: sent,
+      receivedAt: 250,
+      isRead: false,
+      isFlagged: true,
+      categories: ['Green'],
+    });
     // Deleted Items and Junk stay out of the conversation in the inbox.
-    add({ threadId: thread, folderId: deleted, receivedAt: 500, isRead: false });
+    add({ threadId: thread, folderId: deleted, receivedAt: 500, isRead: false, categories: ['X'] });
     add({ threadId: thread, folderId: junk, receivedAt: 600, hasAttachments: true });
 
     expect(list().messages[0]?.conversation).toEqual({
@@ -721,6 +830,8 @@ describe('conversations', () => {
       unreadCount: 2,
       isFlagged: true,
       hasAttachments: true,
+      // Those of the newest messages first, each once whatever its case.
+      categories: ['travel', 'Red', 'Green', 'Blue'],
       // Newest first, each address once whatever its case.
       senders: [
         { name: 'Anna Berg', address: 'ANNA@x.example' },
@@ -735,12 +846,13 @@ describe('conversations', () => {
   });
 
   it('describes a message without a conversation by itself', () => {
-    add({ threadId: null, isRead: false, isFlagged: true });
+    add({ threadId: null, isRead: false, isFlagged: true, categories: ['Red'] });
     expect(list().messages[0]?.conversation).toEqual({
       size: 1,
       unreadCount: 1,
       isFlagged: true,
       hasAttachments: false,
+      categories: ['Red'],
       senders: [{ name: 'Anna Berg', address: 'anna.berg@bluepeak.example' }],
       hasDraft: false,
     });
@@ -1054,6 +1166,7 @@ describe('drafts', () => {
       subject: '',
       text: '',
       quote: '',
+      plainText: false,
       sourceId: null,
       sendError: null,
       attachments: [],
@@ -1129,6 +1242,96 @@ describe('drafts', () => {
     expect(store.getDraft(store.createDraft({ kind: 'new', accountId })!.id)!.text).toBe('');
     const reply = store.createDraft({ kind: 'reply', messageId: source })!.id;
     expect(store.getDraft(reply)!.text).toBe(`${SIGNATURE_GAP}<p>Alex</p>`);
+  });
+
+  it('writes in plain text when the user does, and answers plain text mail in plain text', () => {
+    const signature = store.saveSignature({ accountId, name: 'S', html: '<p><b>Alex</b> M</p>' })!;
+    store.setSignatureDefaults(accountId, signature, signature);
+    const fresh = store.createDraft({ kind: 'new', accountId }, 5_000, true)!.id;
+    expect(store.getDraft(fresh)).toMatchObject({ plainText: true, text: '\n\nAlex M', quote: '' });
+    expect(store.getMessage(fresh)).toMatchObject({
+      preview: 'Alex M',
+      body: { contentType: 'text', content: '\n\nAlex M' },
+    });
+
+    const source = add({ from: anna, subject: 'Lunch' });
+    store.saveBody(source, { contentType: 'text', content: 'Pizza?\nOr pasta?' }, []);
+    const reply = store.createDraft({ kind: 'reply', messageId: source })!.id;
+    const draft = store.getDraft(reply)!;
+    expect(draft.plainText).toBe(true);
+    expect(draft.quote).toMatch(
+      /^_{32}\nFrom: Anna Berg <anna\.berg@bluepeak\.example>\nSent: .+\nTo: .+\nSubject: Lunch\n\nPizza\?\nOr pasta\?$/,
+    );
+    store.saveDraft(reply, { ...content('Pizza! <yes>'), to: draft.to, subject: draft.subject });
+    expect(store.getDraftToSend(reply)!.body).toEqual({
+      contentType: 'text',
+      content: `Pizza! <yes>\n\n${draft.quote}`,
+    });
+    expect(store.getMessage(reply)!.preview).toMatch(/^Pizza! <yes> _{32} From: Anna Berg/);
+
+    // An answer to HTML mail is written as the user writes new mail.
+    const html = add({ from: anna });
+    store.saveBody(html, { contentType: 'html', content: '<p>Hi</p>' }, []);
+    expect(store.getDraft(store.createDraft({ kind: 'reply', messageId: html })!.id)).toMatchObject(
+      { plainText: false, text: `${SIGNATURE_GAP}<p><b>Alex</b> M</p>` },
+    );
+  });
+
+  it('switches a draft to plain text and back, without its formatting and pictures', () => {
+    const { id } = store.createDraft({ kind: 'new', accountId })!;
+    const picture = { name: 'shot.png', contentType: 'image/png', content: new Uint8Array([1]) };
+    store.addPicture(id, 'pic-1', picture);
+    const html = '<p><b>Hi</b> Anna,</p><p></p><ul><li>one</li></ul><p><img src="cid:pic-1"></p>';
+    store.saveDraft(id, content(html));
+    expect(store.getDraft(id)!.inlineImages).toHaveLength(1);
+    const version = () =>
+      (db.prepare('SELECT version FROM drafts WHERE message_id = ?').get(id) as { version: number })
+        .version;
+    const before = version();
+
+    expect(store.setDraftFormat(id, true, content(html))).toEqual([drafts]);
+    expect(store.getDraft(id)).toMatchObject({
+      plainText: true,
+      text: 'Hi Anna,\n\n- one',
+      inlineImages: [],
+    });
+    expect(store.getMessage(id)!.body).toEqual({
+      contentType: 'text',
+      content: 'Hi Anna,\n\n- one',
+    });
+    expect(version()).toBe(before + 1);
+    // Already plain text: only what the editor had is stored.
+    expect(store.setDraftFormat(id, true, content('Hi Anna,\n\n- one'))).toEqual([]);
+    expect(store.setDraftFormat(id, true, content('Hi Anna,'))).toEqual([drafts]);
+    expect(store.getDraft(id)!.text).toBe('Hi Anna,');
+
+    expect(store.setDraftFormat(id, false, content('Hi  <Anna>'))).toEqual([drafts]);
+    expect(store.getDraft(id)).toMatchObject({
+      plainText: false,
+      text: '<p>Hi &nbsp;&lt;Anna&gt;</p>',
+    });
+    expect(store.getMessage(id)!.body!.contentType).toBe('html');
+  });
+
+  it('does not count a switch as writing in a draft nobody wrote in', () => {
+    const { id } = store.createDraft({ kind: 'new', accountId })!;
+    const untouched = { to: [], cc: [], bcc: [], subject: '', text: '' };
+    expect(store.setDraftFormat(id, true, untouched)).toEqual([drafts]);
+    expect(store.getDraft(id)!.plainText).toBe(true);
+    expect(store.closeDraft(id)).toEqual([drafts]);
+    expect(store.getDraft(id)).toBeNull();
+  });
+
+  it('keeps a draft written elsewhere in plain text as plain text', () => {
+    const id = add({ folderId: drafts, isDraft: true, isRead: true });
+    const quote = `${'_'.repeat(32)}\nFrom: Anna\n\nOld`;
+    store.saveBody(id, { contentType: 'text', content: `Hi\r\n\r\n${quote}` }, []);
+    expect(store.openDraft(id)).toMatchObject({ plainText: true, text: 'Hi', quote });
+    store.saveDraft(id, content('Hi again'));
+    expect(store.getDraftToSend(id)!.body).toEqual({
+      contentType: 'text',
+      content: `Hi again\n\n${quote}`,
+    });
   });
 
   it('stores a new version only when something changed', () => {

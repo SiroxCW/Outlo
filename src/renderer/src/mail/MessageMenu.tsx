@@ -20,10 +20,12 @@ import {
   MailUnreadRegular,
   ShieldCheckmarkRegular,
   ShieldErrorRegular,
+  TagRegular,
 } from '@fluentui/react-icons';
 import { useMemo } from 'react';
 import { t } from '../i18n';
 import { keysOf } from '../shell/shortcuts';
+import { CategoryMenuList } from './categories';
 import type { MailActions } from './mailActions';
 import { moveTargets } from './picking';
 
@@ -144,6 +146,16 @@ export function MessageMenu({ at, actions, onClose }: MessageMenuProps) {
             {t(junk && junk.notJunk ? 'ribbon.notJunk' : 'ribbon.junk')}
           </MenuItem>
           <MenuDivider />
+          <Menu>
+            <MenuTrigger disableButtonEnhancement>
+              <MenuItem icon={<TagRegular />} disabled={!actions.categories}>
+                {t('ribbon.categorize')}
+              </MenuItem>
+            </MenuTrigger>
+            <MenuPopover>
+              <CategoryMenuList actions={actions} />
+            </MenuPopover>
+          </Menu>
           <MenuItem
             icon={marks?.isRead ? <MailUnreadRegular /> : <MailReadRegular />}
             disabled={!marks}

@@ -36,7 +36,10 @@ function toGraph(draft: DraftToSend) {
     }));
   return {
     subject: draft.subject,
-    body: { contentType: 'HTML', content: draft.html },
+    body: {
+      contentType: draft.body.contentType === 'text' ? 'Text' : 'HTML',
+      content: draft.body.content,
+    },
     toRecipients: people(draft.to),
     ccRecipients: people(draft.cc),
     bccRecipients: people(draft.bcc),

@@ -1,5 +1,5 @@
 import type { Fetch } from '../graph/client';
-import type { GraphFolder, GraphMessage } from '../graph/mapping';
+import type { GraphCategory, GraphFolder, GraphMessage } from '../graph/mapping';
 
 interface FakeFolder {
   id: string;
@@ -57,6 +57,8 @@ export class FakeGraph {
   readonly sent: string[] = [];
   // Graph counts the size of an attachment a little larger than the file.
   attachmentSizeOverhead = 0;
+  // The categories of the mailbox, as Outlook keeps them.
+  categories: GraphCategory[] = [];
   private readonly uploads = new Map<string, UploadSession>();
   private readonly folders = new Map<string, FakeFolder>();
   private readonly changes: Change[] = [];
@@ -203,6 +205,11 @@ export class FakeGraph {
     if (intercepted) return intercepted;
 
     if (path === '/$batch') return this.batch(JSON.parse(init.body as string));
+    if (path === '/me/outlook/masterCategories' && method === 'GET') {
+      return json(200, {
+        value: this.categories.map((entry, index) => ({ id: `c${index}`, ...entry })),
+      });
+    }
     if (path === '/me/mailFolders/delta') {
       const visible = [...this.folders.values()].filter(
         (folder) => !folder.hidden && (this.nestedFolderList || folder.parentId === ROOT),
@@ -479,6 +486,7 @@ export class FakeGraph {
       'toRecipients',
       'ccRecipients',
       'bccRecipients',
+      'categories',
     ];
     const unknown = Object.keys(changes).filter((key) => !allowed.includes(key));
     if (unknown.length > 0) return failure(400, 'ErrorInvalidProperty', unknown.join(', '));

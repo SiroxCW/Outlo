@@ -3,6 +3,7 @@ import type { Account, ConversationSummary, Folder, ListEntry } from '@shared/ap
 import {
   canMoveInto,
   canMoveRows,
+  categoriesOf,
   FLAG_REACH,
   idsOf,
   inParts,
@@ -38,6 +39,7 @@ function entry(fields: Partial<ListEntry> = {}): ListEntry {
     hasAttachments: false,
     importance: 'normal',
     isDraft: false,
+    categories: [],
     ...fields,
   };
 }
@@ -47,6 +49,7 @@ function conversation(fields: Partial<ConversationSummary> = {}): ConversationSu
     unreadCount: 0,
     isFlagged: false,
     hasAttachments: false,
+    categories: [],
     senders: [],
     hasDraft: false,
     ...fields,
@@ -117,6 +120,20 @@ describe('picked rows', () => {
     expect(marksOf([read, flagged])).toEqual({ isRead: true, isFlagged: false });
     expect(marksOf([read, unread])).toEqual({ isRead: false, isFlagged: false });
     expect(marksOf([flagged, row({ isFlagged: true })])).toEqual({ isRead: true, isFlagged: true });
+  });
+
+  it('ticks the categories all rows show, the conversation for its row', () => {
+    const tagged = row({ categories: ['Work', 'Travel'] });
+    const thread = row({
+      threadId: 7,
+      categories: [],
+      conversation: conversation({ categories: ['travel', 'Family'] }),
+    });
+    expect(categoriesOf([tagged, thread])).toEqual({ all: ['Travel'], any: true });
+    expect(categoriesOf([tagged])).toEqual({ all: ['Work', 'Travel'], any: true });
+    // A message below its conversation stands for itself.
+    expect(categoriesOf([{ ...thread, child: true }])).toEqual({ all: [], any: false });
+    expect(categoriesOf([])).toEqual({ all: [], any: false });
   });
 
   it('reaches the conversations of the rows as far as the change needs', async () => {

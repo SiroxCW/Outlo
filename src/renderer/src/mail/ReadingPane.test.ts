@@ -40,6 +40,7 @@ const MESSAGE: Message = {
   hasAttachments: false,
   importance: 'normal',
   isDraft: false,
+  categories: [],
   body: null,
   attachments: [],
   inlineImages: [],

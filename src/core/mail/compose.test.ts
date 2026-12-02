@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { QUOTE_LINE } from '@shared/plain-text';
 import {
   buildQuote,
+  convertDraft,
+  draftBody,
   draftHtml,
   draftPreview,
   responseRecipients,
@@ -90,6 +93,36 @@ describe('the body for the provider', () => {
   });
 });
 
+describe('drafts in plain text', () => {
+  it('go as Outlook writes plain text: the text, an empty line and the quote', () => {
+    expect(draftBody('Hi', 'Quote', true)).toEqual({ contentType: 'text', content: 'Hi\n\nQuote' });
+    expect(draftBody('Hi', '', true)).toEqual({ contentType: 'text', content: 'Hi' });
+    expect(draftBody('<p>Hi</p>', '', false).contentType).toBe('html');
+    expect(draftPreview('Tom &amp; <b>Jerry</b>\n\nnext', 'Quote', true)).toBe(
+      'Tom &amp; <b>Jerry</b> next Quote',
+    );
+  });
+
+  it('take the quote of an answer along when they change format, and find it again', () => {
+    const quote = buildQuote(source, { contentType: 'html', content: '<p>Earlier</p>' }, '');
+    const plain = convertDraft('<p><b>Hi</b></p>', quote, true);
+    expect(plain.text).toBe('Hi');
+    expect(plain.quote.startsWith(`${QUOTE_LINE}\nFrom: Anna Berg <anna@bluepeak.example>\n`)).toBe(
+      true,
+    );
+    expect(plain.quote.endsWith('Subject: Plans\n\nEarlier')).toBe(true);
+    expect(splitDraftBody(draftBody(plain.text, plain.quote, true))).toEqual({
+      ...plain,
+      plainText: true,
+    });
+
+    const html = convertDraft(plain.text, plain.quote, false);
+    expect(html.text).toBe('<p>Hi</p>');
+    expect(splitDraftBody(draftBody(html.text, html.quote, false)).quote).toBe(html.quote);
+    expect(convertDraft('Hi', '', false)).toEqual({ text: '<p>Hi</p>', quote: '' });
+  });
+});
+
 describe('drafts written elsewhere', () => {
   const quote = buildQuote(source, { contentType: 'html', content: '<p>Earlier</p>' }, '');
 
@@ -103,6 +136,7 @@ describe('drafts written elsewhere', () => {
         '<div style="font-family: Aptos, Calibri, Helvetica, sans-serif; font-size: 12pt;">' +
         '<p style="margin: 0">Hi</p><p style="margin: 0"><br></p></div>',
       quote,
+      plainText: false,
     });
     // The editor makes paragraphs of the text before it is saved again.
     const again = draftHtml('<p>Hi</p><p></p>', split.quote);
@@ -122,11 +156,13 @@ describe('drafts written elsewhere', () => {
         '<style>.x { color: red }</style><div id="appendonsend"></div>' +
         '<hr style="display:inline-block;width:98%" tabindex="-1">' +
         '<div id="divRplyFwdMsg" dir="ltr"><b>From:</b> Anna</div><div class="x">Earlier</div>',
+      plainText: false,
     });
     const mobile = '<div>Ok</div><div id="mail-editor-reference-message-container">Old</div>';
     expect(splitDraftBody({ contentType: 'html', content: mobile })).toEqual({
       text: '<div>Ok</div>',
       quote: '<div id="mail-editor-reference-message-container">Old</div>',
+      plainText: false,
     });
   });
 
@@ -136,15 +172,22 @@ describe('drafts written elsewhere', () => {
     ).toEqual({
       text: '<p>Just this</p>',
       quote: '',
+      plainText: false,
     });
   });
 
-  it('turns plain text into paragraphs, with the quote after the line of underscores', () => {
-    const content = 'Hi <you>\n\nBye\n\n________________________________\nFrom: Anna\nEarlier';
+  it('keeps plain text plain, with the quote from the line of underscores', () => {
+    const content =
+      'Hi <you>\r\n\r\nBye\r\n\r\n________________________________\r\nFrom: Anna\r\nEarlier';
     expect(splitDraftBody({ contentType: 'text', content })).toEqual({
-      text: '<p>Hi &lt;you&gt;</p><p></p><p>Bye</p>',
-      quote: '<div>________________________________<br>From: Anna<br>Earlier</div>',
+      text: 'Hi <you>\n\nBye',
+      quote: '________________________________\nFrom: Anna\nEarlier',
+      plainText: true,
     });
-    expect(splitDraftBody({ contentType: 'text', content: '' })).toEqual({ text: '', quote: '' });
+    expect(splitDraftBody({ contentType: 'text', content: '' })).toEqual({
+      text: '',
+      quote: '',
+      plainText: true,
+    });
   });
 });

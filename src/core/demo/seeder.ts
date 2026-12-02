@@ -1,5 +1,6 @@
 import type { Address, FolderRole } from '@shared/api';
 import type { MailStore, NewMessage } from '../mail/store';
+import type { RemoteCategory } from '../sync/categories';
 import {
   COMPANY_DOMAINS,
   DEMO_ACCOUNTS,
@@ -66,6 +67,17 @@ const STANDARD_FOLDERS: FolderPlan[] = [
   { name: 'Archive', role: 'archive', factor: 2 },
 ];
 
+// The categories of each demo account. The upgrade that brought categories gives older demo
+// data the same ones.
+export const DEMO_CATEGORIES: RemoteCategory[] = [
+  { name: 'Important', color: 'preset0' },
+  { name: 'Follow up', color: 'preset1' },
+  { name: 'Personal', color: 'preset4' },
+  { name: 'Travel', color: 'preset5' },
+  { name: 'Work', color: 'preset7' },
+  { name: 'Family', color: 'preset8' },
+];
+
 const EXTRA_FOLDERS: FolderPlan[][] = [
   [
     { name: 'Receipts', role: null, factor: 0.5 },
@@ -103,6 +115,8 @@ interface Task {
 // The structure comes first, then the messages in batches, newest first, like a real first sync.
 export class DemoSeeder {
   private readonly random: Random;
+  // A random of its own, so the rest of the demo stays as it was before it had categories.
+  private readonly tagRandom: Random;
   private readonly tasks: Task[] = [];
 
   constructor(
@@ -110,9 +124,11 @@ export class DemoSeeder {
     private readonly options: DemoOptions,
   ) {
     this.random = createRandom(20261127);
+    this.tagRandom = createRandom(20261130);
   }
 
   seedStructure(): void {
+    const accountIds: number[] = [];
     this.store.transaction(() => {
       DEMO_ACCOUNTS.forEach((account, accountIndex) => {
         const accountId = this.store.insertAccount(
@@ -121,6 +137,7 @@ export class DemoSeeder {
           account.displayName,
           accountIndex,
         );
+        accountIds.push(accountId);
         const owner = { name: account.displayName, address: account.email };
         const plans = [...STANDARD_FOLDERS, ...(EXTRA_FOLDERS[accountIndex] ?? [])];
         let sortOrder = 0;
@@ -154,6 +171,7 @@ export class DemoSeeder {
         plans.forEach((plan) => addFolder(plan, null));
       });
     });
+    for (const accountId of accountIds) this.store.saveCategories(accountId, DEMO_CATEGORIES);
     // Small folders first, so everything but the big inbox is complete after the first batch.
     this.tasks.sort((a, b) => a.remaining - b.remaining);
   }
@@ -256,6 +274,16 @@ export class DemoSeeder {
       hasAttachments: random.chance(0.14),
       importance: random.chance(0.03) ? 'high' : random.chance(0.01) ? 'low' : 'normal',
       isDraft: task.role === 'drafts',
+      categories: task.role === 'junk' ? [] : this.inventCategories(),
     };
+  }
+
+  // About one message in ten has a category, a few have two.
+  private inventCategories(): string[] {
+    const random = this.tagRandom;
+    if (!random.chance(0.1)) return [];
+    const first = random.pick(DEMO_CATEGORIES).name;
+    const second = random.chance(0.2) ? random.pick(DEMO_CATEGORIES).name : first;
+    return first === second ? [first] : [first, second];
   }
 }

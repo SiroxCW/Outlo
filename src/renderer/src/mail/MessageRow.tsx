@@ -13,6 +13,7 @@ import {
 import { memo, type DragEvent, type MouseEvent, type ReactElement } from 'react';
 import type { ListEntry, MessageSummary } from '@shared/api';
 import { t } from '../i18n';
+import { CategoryTags } from './categories';
 import { formatAddresses, formatListTime } from './format';
 
 // The buttons a row shows while the mouse is on it, as in Outlook. They act on that row only.
@@ -88,6 +89,9 @@ const useStyles = makeStyles({
   line: { display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 },
   sender: { fontSize: tokens.fontSizeBase300, flexGrow: 1 },
   subject: { flexGrow: 1 },
+  preview: { flexGrow: 1 },
+  // Tags take at most half the line, so some of the text always shows.
+  tags: { maxWidth: '50%' },
   ellipsis: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
   unread: { fontWeight: tokens.fontWeightSemibold },
   unreadSubject: { color: tokens.colorBrandForeground1 },
@@ -225,6 +229,7 @@ export const MessageRow = memo(function MessageRow(props: MessageRowProps) {
   const flagged = conversation?.isFlagged ?? message.isFlagged;
   const files = conversation?.hasAttachments ?? message.hasAttachments;
   const draft = conversation?.hasDraft ?? message.isDraft;
+  const categories = conversation?.categories ?? message.categories;
   const person = props.showRecipient
     ? formatAddresses(message.to)
     : conversation
@@ -281,7 +286,12 @@ export const MessageRow = memo(function MessageRow(props: MessageRowProps) {
           {formatListTime(message.receivedAt, props.now)}
         </span>
       </div>
-      <div className={mergeClasses(styles.ellipsis, styles.muted)}>{message.preview}</div>
+      <div className={styles.line}>
+        <span className={mergeClasses(styles.preview, styles.ellipsis, styles.muted)}>
+          {message.preview}
+        </span>
+        <CategoryTags accountId={message.accountId} names={categories} className={styles.tags} />
+      </div>
     </div>
   );
 });
@@ -327,7 +337,14 @@ export const ChildRow = memo(function ChildRow(props: ChildRowProps) {
       </div>
       <div className={styles.line}>
         {props.folderName && <span className={styles.folder}>{props.folderName}</span>}
-        <span className={mergeClasses(styles.ellipsis, styles.muted)}>{message.preview}</span>
+        <span className={mergeClasses(styles.preview, styles.ellipsis, styles.muted)}>
+          {message.preview}
+        </span>
+        <CategoryTags
+          accountId={message.accountId}
+          names={message.categories}
+          className={styles.tags}
+        />
       </div>
     </div>
   );

@@ -533,6 +533,74 @@ describe('core', () => {
     await expect(defaults({ accountId: null })).rejects.toThrow('accountId');
   });
 
+  it('starts new mail in plain text when the user writes so, and switches a draft', async () => {
+    const { client, events, raw, inbox } = await startSeeded();
+    const { accountId } = inbox;
+    await client.request('settings.set', { key: 'ui.composeFormat', value: 'text' });
+    const id = (await client.request('drafts.create', { kind: 'new', accountId }))!;
+    expect((await client.request('drafts.open', { id }))!.plainText).toBe(true);
+    await client.request('settings.set', { key: 'ui.composeFormat', value: 'html' });
+    const other = (await client.request('drafts.create', { kind: 'new', accountId }))!;
+    expect((await client.request('drafts.open', { id: other }))!.plainText).toBe(false);
+
+    await settle();
+    events.length = 0;
+    const content = { to: [], cc: [], bcc: [], subject: 'Hi', text: 'Line\n\nnext' };
+    const switched = await client.request('drafts.setFormat', { id, plainText: false, content });
+    expect(switched).toMatchObject({ plainText: false, text: '<p>Line</p><p></p><p>next</p>' });
+    await settle();
+    expect(events.some((event) => event.type === 'messages.changed')).toBe(true);
+    expect(
+      await client.request('drafts.setFormat', { id: 999_999, plainText: true, content }),
+    ).toBe(null);
+    await expect(raw('drafts.setFormat', { id, plainText: 'yes', content })).rejects.toThrow(
+      'plainText',
+    );
+    await expect(raw('drafts.setFormat', { id, plainText: true })).rejects.toThrow('content');
+  });
+
+  it('lists the categories of the demo and sets them on messages, and tells the UI', async () => {
+    const { client, events, raw, inbox } = await startSeeded();
+    const categories = await client.request('categories.list', undefined);
+    expect(categories.filter((entry) => entry.accountId === inbox.accountId)).toEqual([
+      { accountId: inbox.accountId, name: 'Important', color: 'preset0' },
+      { accountId: inbox.accountId, name: 'Follow up', color: 'preset1' },
+      { accountId: inbox.accountId, name: 'Personal', color: 'preset4' },
+      { accountId: inbox.accountId, name: 'Travel', color: 'preset5' },
+      { accountId: inbox.accountId, name: 'Work', color: 'preset7' },
+      { accountId: inbox.accountId, name: 'Family', color: 'preset8' },
+    ]);
+    const page = await client.request('messages.list', {
+      folderId: inbox.id,
+      filter: 'all',
+      offset: 0,
+      limit: 200,
+    });
+    // Some demo mail has categories of its own.
+    expect(page.messages.some((entry) => entry.categories.length > 0)).toBe(true);
+
+    const id = page.messages.find((entry) => entry.categories.length === 0)!.id;
+    await settle();
+    events.length = 0;
+    await client.request('messages.setCategory', { ids: [id], name: 'travel', on: true });
+    expect((await client.request('messages.get', { id }))!.categories).toEqual(['Travel']);
+    await settle();
+    expect(events).toContainEqual({ type: 'messages.changed', payload: { folderIds: [inbox.id] } });
+    await client.request('messages.clearCategories', { ids: [id] });
+    expect((await client.request('messages.get', { id }))!.categories).toEqual([]);
+
+    await expect(raw('messages.setCategory', { ids: [id], name: ' ', on: true })).rejects.toThrow(
+      'name',
+    );
+    await expect(
+      raw('messages.setCategory', { ids: [id], name: 'x'.repeat(256), on: true }),
+    ).rejects.toThrow('name');
+    await expect(raw('messages.setCategory', { ids: [id], name: 'Work', on: 1 })).rejects.toThrow(
+      'on',
+    );
+    await expect(raw('messages.clearCategories', { ids: 'all' })).rejects.toThrow('ids');
+  });
+
   it('suggests people the account wrote with, by the start of their name', async () => {
     const { client, inbox } = await startSeeded();
     const [summary] = (

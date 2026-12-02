@@ -184,6 +184,7 @@ export function ConversationPane({
                     onHeaderClick={onHeaderClick}
                     onRespond={(kind) => actions.onRespond(kind, entry.id)}
                     printRef={actions.printRef}
+                    plainText={actions.plainText}
                   />
                 </div>
               );
@@ -197,6 +198,7 @@ export function ConversationPane({
                 ownAddresses={actions.ownAddresses}
                 onHeaderClick={onHeaderClick}
                 onRespond={(kind) => actions.onRespond(kind, entry.id)}
+                plainText={actions.plainText}
               />
             );
           })
@@ -247,6 +249,7 @@ interface LoadedCardProps {
   ownAddresses?: ReadonlySet<string>;
   onHeaderClick: (() => void) | undefined;
   onRespond: NonNullable<MessageCardProps['onRespond']>;
+  plainText?: boolean;
 }
 
 // An open message of the conversation other than the picked one, which the app loads already.
@@ -257,6 +260,7 @@ function LoadedCard({
   ownAddresses,
   onHeaderClick,
   onRespond,
+  plainText,
 }: LoadedCardProps) {
   const styles = useStyles();
   const open = useMessage(id);
@@ -283,6 +287,7 @@ function LoadedCard({
       ownAddresses={ownAddresses}
       onHeaderClick={onHeaderClick}
       onRespond={onRespond}
+      plainText={plainText}
     />
   );
 }

@@ -9,6 +9,7 @@ import {
 } from '@fluentui/react-components';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  COMPOSE_FORMAT_SETTING,
   DEFAULT_OFFLINE,
   DEFAULT_UNDO_SEND,
   NOTIFY_CHOICES,
@@ -16,6 +17,7 @@ import {
   NOTIFY_SOUND_SETTING,
   OFFLINE_CHOICES,
   OFFLINE_SETTING,
+  READ_PLAIN_SETTING,
   UNDO_SEND_SETTING,
   type Account,
   type CoreRequests,
@@ -38,6 +40,7 @@ import { RemoveAccountDialog } from './accounts/RemoveAccountDialog';
 import { WebAccountView } from './accounts/WebAccountView';
 import { Welcome } from './accounts/Welcome';
 import { useMessageList, type ListView } from './core/messageList';
+import { useCategories } from './core/useCategories';
 import { useMailboxes } from './core/useFolders';
 import { useMessage } from './core/useMessage';
 import { useSession } from './core/useSession';
@@ -51,12 +54,16 @@ import { ConversationPane } from './mail/ConversationPane';
 import type { MailActions } from './mail/mailActions';
 import { MessageList, type ListCommands } from './mail/MessageList';
 import { printMessage } from './mail/print';
+import { bodyAsShown } from './mail/sanitize';
 import { MessageMenu } from './mail/MessageMenu';
 import type { QuickAction } from './mail/MessageRow';
 import { useNewMailNotices } from './mail/NewMailNotices';
+import { CategoriesProvider } from './mail/categories';
 import {
+  CATEGORY_REACH,
   canMoveInto,
   canMoveRows,
+  categoriesOf,
   FLAG_REACH,
   idsOf,
   inParts,
@@ -297,6 +304,17 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
       window.outlo.request('messages.setFlagged', { ids: part, isFlagged }),
     );
   };
+  const setCategoryOf = async (target: Target, name: string, on: boolean) => {
+    const ids = await targetIds(target, CATEGORY_REACH[on ? 'add' : 'remove']);
+    await inEach(ids, (part) =>
+      window.outlo.request('messages.setCategory', { ids: part, name, on }),
+    );
+  };
+  const clearCategoriesOf = async (target: Target) => {
+    const ids = await targetIds(target, CATEGORY_REACH.remove);
+    await inEach(ids, (part) => window.outlo.request('messages.clearCategories', { ids: part }));
+  };
+  const categories = useCategories();
 
   // After a move, picked rows that stay keep so. When the open message or all picked rows go,
   // the row below opens, or else the one above, as in Outlook.
@@ -379,6 +397,15 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
     marks: message ? { isRead: message.isRead, isFlagged: message.isFlagged } : undefined,
     setRead: (isRead) => void setReadOf('selection', isRead),
     setFlagged: (isFlagged) => void setFlaggedOf('selection', isFlagged),
+    categories: message
+      ? {
+          accountId: message.accountId,
+          all: message.categories,
+          any: message.categories.length > 0,
+        }
+      : undefined,
+    setCategory: (name, on) => void setCategoryOf('selection', name, on),
+    clearCategories: () => void clearCategoriesOf('selection'),
   };
   // What can be done with rows: the picked ones, or the one of a menu.
   const rowActions = (target: Target, rows: readonly PickedRow[]): MailActions => {
@@ -398,6 +425,9 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
       marks: rows.length > 0 ? marksOf(rows) : undefined,
       setRead: (isRead) => void setReadOf(target, isRead),
       setFlagged: (isFlagged) => void setFlaggedOf(target, isFlagged),
+      categories: accountId === undefined ? undefined : { accountId, ...categoriesOf(rows) },
+      setCategory: (name, on) => void setCategoryOf(target, name, on),
+      clearCategories: () => void clearCategoriesOf(target),
     };
   };
   const actionsFor = (target: Target) => {
@@ -422,6 +452,8 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
   const notifySound = settings.get(NOTIFY_SOUND_SETTING, 'on') === 'on';
   const savedOffline = settings.get(OFFLINE_SETTING, DEFAULT_OFFLINE) as OfflineChoice;
   const offline = OFFLINE_CHOICES.includes(savedOffline) ? savedOffline : DEFAULT_OFFLINE;
+  const composePlain = settings.get(COMPOSE_FORMAT_SETTING, 'html') === 'text';
+  const readPlain = settings.get(READ_PLAIN_SETTING, 'off') === 'on';
   useNewMailNotices(notify, notifySound);
   // A click on a notice opens its message in its folder, or the inbox of its account. All
   // inboxes stay open when they are, as new mail shows there too. A notice of Outlook on the
@@ -472,6 +504,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
     showFrom: mailAccounts.length > 1 || (allInboxes && !searching),
     ownAddresses,
     printRef,
+    plainText: readPlain,
     onRespond: respond,
     // After a draft was sent or thrown away, the message it answered is shown again.
     onClosed: (sourceId: number | null, sent?: SentMessage) => {
@@ -525,7 +558,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
             printRef.current ??
             (() =>
               void printMessage(
-                message,
+                { ...message, body: bodyAsShown(message.body!, readPlain) },
                 null,
                 message.attachments.filter((attachment) => !attachment.isInline),
               ))
@@ -559,268 +592,277 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
     // No class of our own on the provider: Fluent copies the provider's classes to the layer
     // that holds menus and dialogs, and a layout class there would cover the whole window.
     <FluentProvider theme={theme} style={{ height: '100%' }}>
-      <div className={styles.root}>
-        <TitleBar
-          customFrame={titleBar === 'custom'}
-          dark={dark}
-          showSearch={!webAccount}
-          search={search}
-          onSearch={setSearch}
-          onRefresh={() => {
-            if (webAccount) window.outlo.web.reload(webAccount.id);
-            else if (mailAccounts.length > 0) void window.outlo.request('sync.now', undefined);
-          }}
-        >
-          <SettingsMenu
-            theme={themeChoice}
-            onTheme={(choice) => settings.set('theme', choice)}
-            titleBar={titleBar}
-            onTitleBar={(style) => void window.outlo.window.setTitleBarStyle(style)}
-            demo={session.demo}
-            onDemo={setDemo}
-            conversations={conversations}
-            onConversations={setConversations}
-            undoSend={undoSend}
-            onUndoSend={(seconds) => settings.set(UNDO_SEND_SETTING, String(seconds))}
-            notify={notify}
-            onNotify={(choice) => settings.set(NOTIFY_SETTING, choice)}
-            notifySound={notifySound}
-            onNotifySound={(on) => settings.set(NOTIFY_SOUND_SETTING, on ? 'on' : 'off')}
-            offline={offline}
-            onOffline={(choice) => settings.set(OFFLINE_SETTING, choice)}
-            onSignatures={
-              mailAccounts.length > 0
-                ? () => setSignaturesFor({ accountId: writingAccountId })
-                : undefined
-            }
-            onDeleteData={() => setDeletingData(true)}
-            onOpenChange={setSettingsOpen}
-          />
-        </TitleBar>
-        <div className={styles.body}>
-          <AppBar
+      <CategoriesProvider categories={categories}>
+        <div className={styles.root}>
+          <TitleBar
+            customFrame={titleBar === 'custom'}
             dark={dark}
-            web={
-              webAccount && {
-                module: webModules[webAccount.id] ?? 'mail',
-                onOpen: (module) => window.outlo.web.open(webAccount.id, module),
+            showSearch={!webAccount}
+            search={search}
+            onSearch={setSearch}
+            onRefresh={() => {
+              if (webAccount) window.outlo.web.reload(webAccount.id);
+              else if (mailAccounts.length > 0) void window.outlo.request('sync.now', undefined);
+            }}
+          >
+            <SettingsMenu
+              theme={themeChoice}
+              onTheme={(choice) => settings.set('theme', choice)}
+              titleBar={titleBar}
+              onTitleBar={(style) => void window.outlo.window.setTitleBarStyle(style)}
+              demo={session.demo}
+              onDemo={setDemo}
+              conversations={conversations}
+              onConversations={setConversations}
+              undoSend={undoSend}
+              onUndoSend={(seconds) => settings.set(UNDO_SEND_SETTING, String(seconds))}
+              notify={notify}
+              onNotify={(choice) => settings.set(NOTIFY_SETTING, choice)}
+              notifySound={notifySound}
+              onNotifySound={(on) => settings.set(NOTIFY_SOUND_SETTING, on ? 'on' : 'off')}
+              offline={offline}
+              onOffline={(choice) => settings.set(OFFLINE_SETTING, choice)}
+              composePlain={composePlain}
+              onComposePlain={(on) => settings.set(COMPOSE_FORMAT_SETTING, on ? 'text' : 'html')}
+              readPlain={readPlain}
+              onReadPlain={(on) => settings.set(READ_PLAIN_SETTING, on ? 'on' : 'off')}
+              onSignatures={
+                mailAccounts.length > 0
+                  ? () => setSignaturesFor({ accountId: writingAccountId })
+                  : undefined
               }
-            }
-          />
-          <div className={styles.main}>
-            {/* Outlook on the web brings its own ribbon, and this one would do nothing for it. */}
-            {!webAccount && (
-              <Ribbon
-                actions={chosen}
-                theme={themeChoice}
-                titleBar={titleBar}
-                onToggleFolders={() => setFoldersVisible((visible) => !visible)}
-                onNewMail={newMail}
-                onTheme={(choice) => settings.set('theme', choice)}
-                onTitleBar={(style) => void window.outlo.window.setTitleBarStyle(style)}
-                demo={session.demo}
-                onDemo={setDemo}
-                conversations={conversations}
-                onConversations={setConversations}
-                compose={compose}
-                onSignatures={(accountId) => setSignaturesFor({ accountId })}
-                moveOpen={moveOpen}
-                onMoveOpenChange={setMoveOpen}
-                onPrint={print}
-              />
-            )}
-            {session.demo && (
-              <MessageBar className={styles.banner}>
-                <MessageBarBody>{t('demo.banner')}</MessageBarBody>
-                <MessageBarActions>
-                  <Button size="small" onClick={() => setDemo(false)}>
-                    {t('demo.leave')}
-                  </Button>
-                </MessageBarActions>
-              </MessageBar>
-            )}
-            {noAccounts ? (
-              <div className={styles.content}>
-                <Welcome onAddAccount={() => setAddingAccount(true)} onDemo={() => setDemo(true)} />
-              </div>
-            ) : (
-              <div className={styles.content}>
-                {/* Without the ribbon there is no button to bring the pane back, and it is the
-                    only way to leave a web account. So it stays while one is open. */}
-                {(foldersVisible || webAccount) && mailboxes && (
-                  <>
-                    <div className={styles.pane} style={{ width: folderWidth }}>
-                      <FolderPane
-                        mailboxes={mailboxes}
-                        onAddAccount={session.demo ? undefined : () => setAddingAccount(true)}
-                        onRemoveAccount={session.demo ? undefined : setRemoving}
-                        syncStatus={syncStatus}
-                        selectedFolderId={
-                          searching || webAccount || allInboxes ? undefined : folder?.id
-                        }
-                        selectedAllInboxes={!searching && !webAccount && allInboxes}
-                        selectedWebAccountId={webAccount?.id}
-                        onSelectWeb={(accountId) => {
-                          setChosenWebAccountId(accountId);
-                          setSearch('');
-                        }}
-                        onFullSignIn={setAddingAccount}
-                        onSelect={selectList}
-                        onSelectAllInboxes={() => selectList('inboxes')}
-                        drop={
-                          draggedRows && draggedRows.length > 0 && dragged
-                            ? {
-                                accepts: (target) =>
-                                  canMoveInto(draggedRows, target, folders, accounts),
-                                onDrop: (target) => {
-                                  setDragged(undefined);
-                                  void moveAway(dragged, { folderId: target.id });
-                                },
-                              }
-                            : undefined
-                        }
-                      />
-                    </div>
-                    <Splitter
-                      width={folderWidth}
-                      min={160}
-                      max={420}
-                      onResize={setFolderWidth}
-                      onCommit={(width) => settings.set('folderWidth', String(width))}
-                    />
-                  </>
-                )}
-                {webAccount ? (
-                  <WebAccountView
-                    account={webAccount}
-                    noticeRoom={notices.room}
-                    covered={
-                      addingAccount !== false ||
-                      removing !== undefined ||
-                      signaturesFor !== undefined ||
-                      deletingData ||
-                      settingsOpen
-                    }
-                    // Only once Outlook is open, and only where the app is dark: a light app
-                    // matches the light Outlook that Microsoft starts with.
-                    themeTip={
-                      dark &&
-                      webModules[webAccount.id] !== undefined &&
-                      settings.get(`webThemeTip.${webAccount.id}`, '') !== 'done'
-                    }
-                    onThemeTipDone={() => settings.set(`webThemeTip.${webAccount.id}`, 'done')}
+              onDeleteData={() => setDeletingData(true)}
+              onOpenChange={setSettingsOpen}
+            />
+          </TitleBar>
+          <div className={styles.body}>
+            <AppBar
+              dark={dark}
+              web={
+                webAccount && {
+                  module: webModules[webAccount.id] ?? 'mail',
+                  onOpen: (module) => window.outlo.web.open(webAccount.id, module),
+                }
+              }
+            />
+            <div className={styles.main}>
+              {/* Outlook on the web brings its own ribbon, and this one would do nothing for it. */}
+              {!webAccount && (
+                <Ribbon
+                  actions={chosen}
+                  theme={themeChoice}
+                  titleBar={titleBar}
+                  onToggleFolders={() => setFoldersVisible((visible) => !visible)}
+                  onNewMail={newMail}
+                  onTheme={(choice) => settings.set('theme', choice)}
+                  onTitleBar={(style) => void window.outlo.window.setTitleBarStyle(style)}
+                  demo={session.demo}
+                  onDemo={setDemo}
+                  conversations={conversations}
+                  onConversations={setConversations}
+                  compose={compose}
+                  onSignatures={(accountId) => setSignaturesFor({ accountId })}
+                  moveOpen={moveOpen}
+                  onMoveOpenChange={setMoveOpen}
+                  onPrint={print}
+                />
+              )}
+              {session.demo && (
+                <MessageBar className={styles.banner}>
+                  <MessageBarBody>{t('demo.banner')}</MessageBarBody>
+                  <MessageBarActions>
+                    <Button size="small" onClick={() => setDemo(false)}>
+                      {t('demo.leave')}
+                    </Button>
+                  </MessageBarActions>
+                </MessageBar>
+              )}
+              {noAccounts ? (
+                <div className={styles.content}>
+                  <Welcome
+                    onAddAccount={() => setAddingAccount(true)}
+                    onDemo={() => setDemo(true)}
                   />
-                ) : (
-                  <>
-                    <div className={`${styles.pane} ${styles.card}`} style={{ width: listWidth }}>
-                      {error && (
-                        <div className={styles.error}>{`${t('error.core')}: ${error}`}</div>
-                      )}
-                      {searching ? (
-                        <SearchResults
-                          query={search}
-                          selectedId={selectedId}
-                          onSelect={(selected) => setSelection({ id: selected.id, child: false })}
+                </div>
+              ) : (
+                <div className={styles.content}>
+                  {/* Without the ribbon there is no button to bring the pane back, and it is the
+                    only way to leave a web account. So it stays while one is open. */}
+                  {(foldersVisible || webAccount) && mailboxes && (
+                    <>
+                      <div className={styles.pane} style={{ width: folderWidth }}>
+                        <FolderPane
+                          mailboxes={mailboxes}
+                          onAddAccount={session.demo ? undefined : () => setAddingAccount(true)}
+                          onRemoveAccount={session.demo ? undefined : setRemoving}
+                          syncStatus={syncStatus}
+                          selectedFolderId={
+                            searching || webAccount || allInboxes ? undefined : folder?.id
+                          }
+                          selectedAllInboxes={!searching && !webAccount && allInboxes}
+                          selectedWebAccountId={webAccount?.id}
+                          onSelectWeb={(accountId) => {
+                            setChosenWebAccountId(accountId);
+                            setSearch('');
+                          }}
+                          onFullSignIn={setAddingAccount}
+                          onSelect={selectList}
+                          onSelectAllInboxes={() => selectList('inboxes')}
+                          drop={
+                            draggedRows && draggedRows.length > 0 && dragged
+                              ? {
+                                  accepts: (target) =>
+                                    canMoveInto(draggedRows, target, folders, accounts),
+                                  onDrop: (target) => {
+                                    setDragged(undefined);
+                                    void moveAway(dragged, { folderId: target.id });
+                                  },
+                                }
+                              : undefined
+                          }
                         />
-                      ) : (
-                        <MessageList
-                          commands={list}
-                          folder={folder}
-                          allInboxes={allInboxes}
-                          folders={folders}
-                          filter={filter}
-                          view={view}
-                          source={source}
-                          state={state}
-                          selectedId={selectedId}
-                          selectedChild={selection?.child === true}
-                          onFilter={setInboxFilter}
-                          onView={changeView}
-                          onSelect={(selected, child) => setSelection({ id: selected.id, child })}
-                          picked={pickedRows}
-                          onPick={pick}
-                          onChildren={setOpenChildren}
-                          onMenu={(target, at) => setMenu({ target, at })}
-                          onDrag={setDragged}
-                          onQuick={quick}
-                          onDelete={chosen.delete}
-                        />
-                      )}
-                    </div>
-                    <Splitter
-                      width={listWidth}
-                      min={280}
-                      max={720}
-                      onResize={setListWidth}
-                      onCommit={(width) => settings.set('listWidth', String(width))}
+                      </div>
+                      <Splitter
+                        width={folderWidth}
+                        min={160}
+                        max={420}
+                        onResize={setFolderWidth}
+                        onCommit={(width) => settings.set('folderWidth', String(width))}
+                      />
+                    </>
+                  )}
+                  {webAccount ? (
+                    <WebAccountView
+                      account={webAccount}
+                      noticeRoom={notices.room}
+                      covered={
+                        addingAccount !== false ||
+                        removing !== undefined ||
+                        signaturesFor !== undefined ||
+                        deletingData ||
+                        settingsOpen
+                      }
+                      // Only once Outlook is open, and only where the app is dark: a light app
+                      // matches the light Outlook that Microsoft starts with.
+                      themeTip={
+                        dark &&
+                        webModules[webAccount.id] !== undefined &&
+                        settings.get(`webThemeTip.${webAccount.id}`, '') !== 'done'
+                      }
+                      onThemeTipDone={() => settings.set(`webThemeTip.${webAccount.id}`, 'done')}
                     />
-                    <div className={styles.reading}>
-                      {pickedRows ? (
-                        <PickedPlaceholder
-                          count={pickedRows.length}
-                          onClear={() => setSelection(undefined)}
-                        />
-                      ) : conversations ? (
-                        <ConversationPane
-                          selected={{ ...opened, message }}
-                          dark={dark}
-                          listFolderId={listFolderId}
-                          folderNames={folderNames}
-                          {...reading}
-                        />
-                      ) : (
-                        <ReadingPane open={{ ...opened, message }} dark={dark} {...reading} />
-                      )}
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
+                  ) : (
+                    <>
+                      <div className={`${styles.pane} ${styles.card}`} style={{ width: listWidth }}>
+                        {error && (
+                          <div className={styles.error}>{`${t('error.core')}: ${error}`}</div>
+                        )}
+                        {searching ? (
+                          <SearchResults
+                            query={search}
+                            selectedId={selectedId}
+                            onSelect={(selected) => setSelection({ id: selected.id, child: false })}
+                          />
+                        ) : (
+                          <MessageList
+                            commands={list}
+                            folder={folder}
+                            allInboxes={allInboxes}
+                            folders={folders}
+                            filter={filter}
+                            view={view}
+                            source={source}
+                            state={state}
+                            selectedId={selectedId}
+                            selectedChild={selection?.child === true}
+                            onFilter={setInboxFilter}
+                            onView={changeView}
+                            onSelect={(selected, child) => setSelection({ id: selected.id, child })}
+                            picked={pickedRows}
+                            onPick={pick}
+                            onChildren={setOpenChildren}
+                            onMenu={(target, at) => setMenu({ target, at })}
+                            onDrag={setDragged}
+                            onQuick={quick}
+                            onDelete={chosen.delete}
+                          />
+                        )}
+                      </div>
+                      <Splitter
+                        width={listWidth}
+                        min={280}
+                        max={720}
+                        onResize={setListWidth}
+                        onCommit={(width) => settings.set('listWidth', String(width))}
+                      />
+                      <div className={styles.reading}>
+                        {pickedRows ? (
+                          <PickedPlaceholder
+                            count={pickedRows.length}
+                            onClear={() => setSelection(undefined)}
+                          />
+                        ) : conversations ? (
+                          <ConversationPane
+                            selected={{ ...opened, message }}
+                            dark={dark}
+                            listFolderId={listFolderId}
+                            folderNames={folderNames}
+                            {...reading}
+                          />
+                        ) : (
+                          <ReadingPane open={{ ...opened, message }} dark={dark} {...reading} />
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
-      </div>
-      {addingAccount && (
-        <AddAccountDialog
-          secureStorage={session.secureStorage}
-          replaces={addingAccount === true ? undefined : addingAccount}
-          onAdded={(accountId) => {
-            setAddingAccount(false);
-            setChosenWebAccountId(accountId);
-          }}
-          onClose={() => setAddingAccount(false)}
+        {addingAccount && (
+          <AddAccountDialog
+            secureStorage={session.secureStorage}
+            replaces={addingAccount === true ? undefined : addingAccount}
+            onAdded={(accountId) => {
+              setAddingAccount(false);
+              setChosenWebAccountId(accountId);
+            }}
+            onClose={() => setAddingAccount(false)}
+          />
+        )}
+        {removing && (
+          <RemoveAccountDialog
+            account={removing}
+            // Forget the choice of a removed account, so the next one can take its place.
+            onRemoved={() => {
+              if (removing.id === chosenWebAccountId) setChosenWebAccountId(undefined);
+              const ofAccount = (accountId: number | undefined) => accountId === removing.id;
+              if (
+                ofAccount(message?.accountId) ||
+                pickedRows?.some((row) => ofAccount(row.entry.accountId))
+              ) {
+                setSelection(undefined);
+              }
+            }}
+            onClose={() => setRemoving(undefined)}
+          />
+        )}
+        {deletingData && <DeleteDataDialog onClose={() => setDeletingData(false)} />}
+        {signaturesFor && (
+          <SignaturesDialog
+            accounts={mailAccounts}
+            accountId={signaturesFor.accountId}
+            onClose={() => setSignaturesFor(undefined)}
+          />
+        )}
+        <MessageMenu
+          at={menu?.at}
+          actions={menu && actionsFor(menu.target)}
+          onClose={() => setMenu(undefined)}
         />
-      )}
-      {removing && (
-        <RemoveAccountDialog
-          account={removing}
-          // Forget the choice of a removed account, so the next one can take its place.
-          onRemoved={() => {
-            if (removing.id === chosenWebAccountId) setChosenWebAccountId(undefined);
-            const ofAccount = (accountId: number | undefined) => accountId === removing.id;
-            if (
-              ofAccount(message?.accountId) ||
-              pickedRows?.some((row) => ofAccount(row.entry.accountId))
-            ) {
-              setSelection(undefined);
-            }
-          }}
-          onClose={() => setRemoving(undefined)}
-        />
-      )}
-      {deletingData && <DeleteDataDialog onClose={() => setDeletingData(false)} />}
-      {signaturesFor && (
-        <SignaturesDialog
-          accounts={mailAccounts}
-          accountId={signaturesFor.accountId}
-          onClose={() => setSignaturesFor(undefined)}
-        />
-      )}
-      <MessageMenu
-        at={menu?.at}
-        actions={menu && actionsFor(menu.target)}
-        onClose={() => setMenu(undefined)}
-      />
-      {notices.toaster}
+        {notices.toaster}
+      </CategoriesProvider>
     </FluentProvider>
   );
 }
