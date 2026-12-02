@@ -601,6 +601,55 @@ describe('core', () => {
     await expect(raw('messages.clearCategories', { ids: 'all' })).rejects.toThrow('ids');
   });
 
+  it('files the mail of a demo made before categories, once, at its next start', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'outlo-demo-'));
+    try {
+      const databasePath = join(dir, 'demo.db');
+      const tags = async (client: ReturnType<typeof start>['client'], folderId: number) =>
+        (
+          await client.request('messages.list', { folderId, filter: 'all', offset: 0, limit: 300 })
+        ).messages.map((entry) => entry.categories);
+      const first = createCore({ databasePath, demo: DEMO });
+      await first.seedDemoData();
+      first.close();
+      // As a demo of an older version: no categories on its mail, and not filed yet.
+      const { DatabaseSync } = await import('node:sqlite');
+      const old = new DatabaseSync(databasePath);
+      const before = old
+        .prepare("SELECT count(*) AS n FROM messages WHERE categories <> '[]'")
+        .get();
+      expect(Number(before!.n)).toBeGreaterThan(0);
+      old.exec("UPDATE messages SET categories = '[]'");
+      old.exec("DELETE FROM settings WHERE key = 'demo.categorized'");
+      old.close();
+
+      const again = createCore({ databasePath, demo: DEMO });
+      cores.push(again);
+      const [uiSide, coreSide] = createEndpointPair();
+      again.connect(coreSide);
+      const client = createClient<CoreRequests, CoreEvents>(uiSide);
+      await again.seedDemoData();
+      const inbox = (await client.request('folders.list', undefined)).find(
+        (folder) => folder.role === 'inbox',
+      )!;
+      const filed = await tags(client, inbox.id);
+      expect(filed.filter((names) => names.length > 0).length).toBeGreaterThan(10);
+      // What the user changes afterwards stays: the demo is filed only once.
+      const page = await client.request('messages.list', {
+        folderId: inbox.id,
+        filter: 'all',
+        offset: 0,
+        limit: 300,
+      });
+      const tagged = page.messages.find((entry) => entry.categories.length > 0)!;
+      await client.request('messages.clearCategories', { ids: [tagged.id] });
+      await again.seedDemoData();
+      expect((await client.request('messages.get', { id: tagged.id }))!.categories).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('suggests people the account wrote with, by the start of their name', async () => {
     const { client, inbox } = await startSeeded();
     const [summary] = (

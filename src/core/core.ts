@@ -42,7 +42,12 @@ import { createClient, createServer, type Endpoint } from '@shared/rpc';
 import { openDatabase } from './db/database';
 import { inventArrival } from './demo/arrival';
 import { createDemoBody } from './demo/body';
-import { DEFAULT_DEMO_OPTIONS, DemoSeeder, type DemoOptions } from './demo/seeder';
+import {
+  categorizeDemoMail,
+  DEFAULT_DEMO_OPTIONS,
+  DemoSeeder,
+  type DemoOptions,
+} from './demo/seeder';
 import type { Fetch } from './graph/client';
 import { RemoteImages, type ImageLoader } from './mail/remote-images';
 import { MailStore } from './mail/store';
@@ -58,6 +63,8 @@ const SORT_FIELDS: readonly SortField[] = ['date', 'from', 'subject', 'importanc
 const MOVE_ROLES: readonly MoveRole[] = ['inbox', 'deleted', 'archive', 'junk'];
 const DRAFT_KINDS: readonly DraftKind[] = ['new', 'reply', 'replyAll', 'forward'];
 const DEMO_SEEDED = 'demo.seeded';
+// Set once the demo mail has categories. A demo made before them gets them at its next start.
+const DEMO_CATEGORIZED = 'demo.categorized';
 const UI_SETTINGS = 'ui.';
 // In the demo, new mail comes this long after the user asked for news.
 export const DEMO_ARRIVAL_MS = 1500;
@@ -653,7 +660,13 @@ export function createCore(options: CoreOptions) {
 
   // Fills an empty database with demo data. Runs in batches, so requests are answered meanwhile.
   function seedDemoData(): Promise<void> {
-    if (store.getSetting(DEMO_SEEDED) === '1') return seeding;
+    if (store.getSetting(DEMO_SEEDED) === '1') {
+      if (store.getSetting(DEMO_CATEGORIZED) !== '1') {
+        announce(categorizeDemoMail(store), false);
+        store.setSetting(DEMO_CATEGORIZED, '1');
+      }
+      return seeding;
+    }
     // A run that was interrupted leaves half a data set behind. Start again from nothing.
     store.deleteAllAccounts();
 
@@ -673,6 +686,7 @@ export function createCore(options: CoreOptions) {
           const folderIds = seeder.seedNextBatch();
           if (!folderIds) {
             store.setSetting(DEMO_SEEDED, '1');
+            store.setSetting(DEMO_CATEGORIZED, '1');
             return resolve();
           }
           announce(folderIds, true);

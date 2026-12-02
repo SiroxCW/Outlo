@@ -34,7 +34,8 @@ import { t } from '../i18n';
 import { isValidAddress } from './addresses';
 import { clearActiveCompose, setActiveCompose, type ComposeActions } from './composeActions';
 import { DraftAttachments } from './DraftAttachments';
-import { Picture, takeOwnSource, textSerializer } from './editorPicture';
+import { Picture, takeOwnSource, textSerializer, type PictureSize } from './editorPicture';
+import { BEST_FIT_WIDTH, PictureMenu } from './PictureMenu';
 import { formatAddress } from './format';
 import { LinkDialog, type LinkTarget } from './LinkDialog';
 import { darkTheme, lightTheme } from '../theme';
@@ -52,7 +53,7 @@ const SAVE_LONGEST = 10_000;
 // Words that say something is attached, in English and German. Outlook asks before such a
 // message goes without files.
 // A wider picture is shown at this width in the mail, as it would not fit the reader's window.
-const MAX_PICTURE_WIDTH = 640;
+const MAX_PICTURE_WIDTH = BEST_FIT_WIDTH;
 const MENTIONS_ATTACHMENT =
   /\b(attached|attachments?|enclosed)\b|\b(anhang|anhänge|angehängt|anbei|beigefügt)\b/i;
 
@@ -131,17 +132,43 @@ const useStyles = makeStyles({
       borderLeft: `3px solid ${tokens.colorNeutralStroke1}`,
     },
     '& .ProseMirror a': { color: tokens.colorBrandForegroundLink },
-    '& .ProseMirror img': { maxWidth: '100%', height: 'auto', verticalAlign: 'bottom' },
-    '& .ProseMirror img.ProseMirror-selectednode': {
+    '& .ProseMirror .picture': {
+      display: 'inline-block',
+      position: 'relative',
+      maxWidth: '100%',
+      lineHeight: 0,
+      verticalAlign: 'bottom',
+    },
+    '& .ProseMirror .picture img': { maxWidth: '100%', height: 'auto' },
+    '& .ProseMirror .picture.ProseMirror-selectednode img': {
       outline: `2px solid ${tokens.colorBrandStroke1}`,
     },
+    // The handles at the corners of a picture the user clicked, to make it larger or smaller.
+    '& .ProseMirror .picture .handle': {
+      display: 'none',
+      position: 'absolute',
+      width: '10px',
+      height: '10px',
+      boxSizing: 'border-box',
+      borderRadius: '2px',
+      border: `1.5px solid ${tokens.colorBrandStroke1}`,
+      backgroundColor: tokens.colorNeutralBackground1,
+      touchAction: 'none',
+    },
+    '& .ProseMirror .picture.ProseMirror-selectednode .handle': { display: 'block' },
+    '& .ProseMirror .picture .nw': { left: '-5px', top: '-5px', cursor: 'nwse-resize' },
+    '& .ProseMirror .picture .ne': { right: '-5px', top: '-5px', cursor: 'nesw-resize' },
+    '& .ProseMirror .picture .sw': { left: '-5px', bottom: '-5px', cursor: 'nesw-resize' },
+    '& .ProseMirror .picture .se': { right: '-5px', bottom: '-5px', cursor: 'nwse-resize' },
+    '& .ProseMirror .picture.resizing': { cursor: 'nwse-resize' },
     // A picture on the internet, which the editor does not load, or one that is not here.
-    '& .ProseMirror img.missing': {
+    '& .ProseMirror .picture.missing img': {
       display: 'inline-block',
       minWidth: '24px',
       minHeight: '24px',
       outline: `1px dashed ${tokens.colorNeutralStroke1}`,
     },
+    '& .ProseMirror .picture.missing .handle': { display: 'none' },
   },
   history: { alignSelf: 'flex-start', margin: '0 20px 12px' },
   // Shown over the draft while files are dragged onto it.
@@ -368,6 +395,12 @@ function DraftEditor({
   const [adding, setAdding] = useState<{ key: number; name: string; size: number }[]>([]);
   // Where dragged files go: attached, or pictures into the text.
   const [dropping, setDropping] = useState<'attach' | 'text'>();
+  // The menu of a picture, with the sizes to give it.
+  const [pictureMenu, setPictureMenu] = useState<{
+    position: number;
+    natural: PictureSize;
+    at: { x: number; y: number };
+  }>();
   const [linkEdit, setLinkEdit] = useState<
     LinkTarget & { from: number; to: number; existing: boolean }
   >();
@@ -439,6 +472,7 @@ function DraftEditor({
               const id = src.slice(4);
               return pictures.get(id) ?? pictures.get(decodeURIComponent(id));
             },
+            onMenu: (position, natural, at) => setPictureMenu({ position, natural, at }),
           }),
         ],
     content: plain ? plainTextToHtml(draft.text) : draft.text,
@@ -1044,6 +1078,27 @@ function DraftEditor({
             </DialogBody>
           </DialogSurface>
         </Dialog>
+      )}
+      {pictureMenu && (
+        <PictureMenu
+          at={pictureMenu.at}
+          natural={pictureMenu.natural}
+          onClose={() => setPictureMenu(undefined)}
+          onSize={(width) => {
+            const { position, natural } = pictureMenu;
+            setPictureMenu(undefined);
+            editor
+              ?.chain()
+              .focus()
+              .setNodeSelection(position)
+              .updateAttributes('image', {
+                width: String(width),
+                height: String(Math.round((width * natural.height) / natural.width)),
+              })
+              .setNodeSelection(position)
+              .run();
+          }}
+        />
       )}
       {linkEdit && (
         <LinkDialog

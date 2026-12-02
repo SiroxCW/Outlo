@@ -866,6 +866,46 @@ export class MailStore {
     });
   }
 
+  // Demo mail without categories, with what decides which it gets.
+  listDemoMessagesWithoutCategories(): {
+    id: number;
+    subject: string;
+    receivedAt: number;
+    importance: Importance;
+    isDraft: boolean;
+    role: FolderRole | null;
+  }[] {
+    return this.sql(
+      `SELECT m.id, m.subject, m.received_at, m.importance, m.is_draft, f.role
+       FROM messages m JOIN folders f ON f.id = m.folder_id
+         JOIN accounts a ON a.id = m.account_id
+       WHERE a.provider = 'demo' AND m.categories = '[]'`,
+    )
+      .all()
+      .map((row) => ({
+        id: row.id as number,
+        subject: row.subject as string,
+        receivedAt: row.received_at as number,
+        importance: IMPORTANCE[row.importance as number] ?? 'normal',
+        isDraft: row.is_draft === 1,
+        role: row.role as FolderRole | null,
+      }));
+  }
+
+  // Sets categories here only, as for the demo, which has no provider to tell. Returns the
+  // folders whose content changed.
+  writeCategories(entries: { id: number; names: string[] }[]): number[] {
+    const update = this.sql('UPDATE messages SET categories = ? WHERE id = ? RETURNING folder_id');
+    return this.transaction(() => {
+      const changed = new Set<number>();
+      for (const { id, names } of entries) {
+        const row = update.get(JSON.stringify(categoryNames(names)), id);
+        if (row) changed.add(row.folder_id as number);
+      }
+      return [...changed];
+    });
+  }
+
   // The categories of every account, in the order of their account and the provider.
   listCategories(): Category[] {
     return this.sql(

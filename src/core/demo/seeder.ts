@@ -1,4 +1,4 @@
-import type { Address, FolderRole } from '@shared/api';
+import type { Address, FolderRole, Importance } from '@shared/api';
 import type { MailStore, NewMessage } from '../mail/store';
 import type { RemoteCategory } from '../sync/categories';
 import {
@@ -13,6 +13,7 @@ import {
   SENTENCES,
   SERVICE_SUBJECTS,
   SERVICES,
+  SUBJECT_CATEGORIES,
   WORK_SUBJECTS,
 } from './content';
 import { createRandom, type Random } from './random';
@@ -115,8 +116,6 @@ interface Task {
 // The structure comes first, then the messages in batches, newest first, like a real first sync.
 export class DemoSeeder {
   private readonly random: Random;
-  // A random of its own, so the rest of the demo stays as it was before it had categories.
-  private readonly tagRandom: Random;
   private readonly tasks: Task[] = [];
 
   constructor(
@@ -124,7 +123,6 @@ export class DemoSeeder {
     private readonly options: DemoOptions,
   ) {
     this.random = createRandom(20261127);
-    this.tagRandom = createRandom(20261130);
   }
 
   seedStructure(): void {
@@ -185,7 +183,12 @@ export class DemoSeeder {
       for (const task of this.tasks) {
         while (task.remaining > 0 && budget > 0) {
           const message = this.createMessage(task);
-          this.store.insertMessage(message);
+          const categories = demoCategoriesOf({
+            ...message,
+            isDraft: message.isDraft === true,
+            role: task.role,
+          });
+          this.store.insertMessage({ ...message, categories });
           task.remaining--;
           budget--;
 
@@ -274,16 +277,43 @@ export class DemoSeeder {
       hasAttachments: random.chance(0.14),
       importance: random.chance(0.03) ? 'high' : random.chance(0.01) ? 'low' : 'normal',
       isDraft: task.role === 'drafts',
-      categories: task.role === 'junk' ? [] : this.inventCategories(),
     };
   }
+}
 
-  // About one message in ten has a category, a few have two.
-  private inventCategories(): string[] {
-    const random = this.tagRandom;
-    if (!random.chance(0.1)) return [];
-    const first = random.pick(DEMO_CATEGORIES).name;
-    const second = random.chance(0.2) ? random.pick(DEMO_CATEGORIES).name : first;
-    return first === second ? [first] : [first, second];
+export interface DemoTagged {
+  subject: string;
+  receivedAt: number;
+  importance: Importance;
+  isDraft: boolean;
+  role: FolderRole | null;
+}
+
+const WORK = new Set<string>(WORK_SUBJECTS);
+
+// The categories of a demo message, as the user would have filed it: most mail about family,
+// trips and deadlines, some other work mail, and anything marked important. It depends only on
+// what is stored of the message, so an older demo gets the same as a new one.
+export function demoCategoriesOf(message: DemoTagged): string[] {
+  if (message.isDraft || message.role === 'junk') return [];
+  const random = createRandom(Math.floor(message.receivedAt / 1000) ^ 0x5bd1e995);
+  const topic = message.subject.replace(/^(re|fw|fwd):\s*/i, '');
+  const names: string[] = [];
+  const filed = SUBJECT_CATEGORIES[topic];
+  if (filed && random.chance(0.6)) names.push(filed);
+  else if (WORK.has(topic) && random.chance(0.2)) names.push('Work');
+  if (message.importance === 'high' && !names.includes('Important')) names.push('Important');
+  if (names.length > 0 && !names.includes('Follow up') && random.chance(0.12)) {
+    names.push('Follow up');
   }
+  return names;
+}
+
+// Files the mail of a demo made before it had categories, once. Returns the folders it changed.
+export function categorizeDemoMail(store: MailStore): number[] {
+  const tagged = store
+    .listDemoMessagesWithoutCategories()
+    .map((message) => ({ id: message.id, names: demoCategoriesOf(message) }))
+    .filter((entry) => entry.names.length > 0);
+  return store.writeCategories(tagged);
 }

@@ -154,6 +154,30 @@ export const PERSONAL_SUBJECTS = [
   'Greetings from the coast',
 ] as const;
 
+// The category mail about a subject is likely to have in the demo, as the user would file it.
+export const SUBJECT_CATEGORIES: Readonly<Record<string, string>> = {
+  'Contract renewal': 'Important',
+  'Invoice for October': 'Important',
+  'Security training reminder': 'Important',
+  'Password expires in 14 days': 'Important',
+  'Open points before go-live': 'Important',
+  'Feedback on the proposal': 'Follow up',
+  'Agenda for Thursday': 'Follow up',
+  'Ticket assigned to you': 'Follow up',
+  'Summary of the customer call': 'Follow up',
+  'Travel request for the conference': 'Travel',
+  'Hiking trip in June': 'Travel',
+  'Greetings from the coast': 'Travel',
+  'Holiday planning for the team': 'Travel',
+  'Dinner on Saturday?': 'Family',
+  'Birthday present for grandma': 'Family',
+  'Can you pick up the kids?': 'Family',
+  'Moving day: who can help?': 'Family',
+  'Photos from the weekend': 'Personal',
+  'Recipe you asked for': 'Personal',
+  'Concert tickets': 'Personal',
+};
+
 export const JUNK_SUBJECTS = [
   'You have won a voucher',
   'Final notice about your delivery',

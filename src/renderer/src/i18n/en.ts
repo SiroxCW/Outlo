@@ -285,6 +285,9 @@ export const en = {
   'compose.pictureAttached': 'Pictures larger than 25 MB were attached as files:',
   'compose.pictureFailed': 'A picture could not be added to the message.',
   'compose.plainText': 'Plain text',
+  'compose.pictureSmall': 'Small',
+  'compose.pictureFit': 'Best fit',
+  'compose.pictureOriginal': 'Original size',
   'compose.formatFailed': 'The message could not be switched. Try again.',
   'compose.toPlainTitle': 'Switch to plain text?',
   'compose.toPlainText':
