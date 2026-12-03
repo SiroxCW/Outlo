@@ -3,78 +3,422 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>outlook-for-linux</title>
+    <title>Outlo Mail: first-class mail for Linux</title>
     <meta
       name="description"
-      content="An open source mail client for the Linux desktop with the look and feel of Outlook."
+      content="Outlo Mail is an open source mail client for the Linux desktop that looks and works like the new Outlook. Install it with apt or dnf and get updates with your system."
     />
+    <meta name="theme-color" content="#f3eee3" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#11151c" media="(prefers-color-scheme: dark)" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Outlo Mail: first-class mail for Linux" />
+    <meta
+      property="og:description"
+      content="An open source mail client for the Linux desktop that looks and works like the new Outlook."
+    />
+    <meta property="og:url" content="https://siroxcw.github.io/Outlo/" />
+    <meta
+      property="og:image"
+      content="https://siroxcw.github.io/Outlo/screenshots/preview_main.png"
+    />
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="preload" href="fonts/besley.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="style.css" />
+    <script src="site.js" defer></script>
   </head>
   <body>
-    <header>
-      <a class="site-name" href="./">outlook-for-linux</a>
-      <nav>
-        <a href="privacy.html">Privacy policy</a>
-        <a href="https://github.com/SiroxCW/outlook-for-linux">GitHub</a>
+    <a class="skip" href="#main">Skip to the content</a>
+    <div class="airmail"></div>
+
+    <header class="masthead wrap">
+      <a class="wordmark" href="./">
+        <img src="icon.svg" alt="" width="34" height="34" />
+        Outlo Mail
+      </a>
+      <nav aria-label="Main">
+        <a href="#contents">Features</a>
+        <a href="#install">Install</a>
+        <a href="privacy.html">Privacy</a>
+        <a href="https://github.com/SiroxCW/Outlo">GitHub</a>
       </nav>
     </header>
 
-    <main>
-      <h1>The Outlook experience, on Linux</h1>
-      <p class="lead">
-        outlook-for-linux is an open source mail client for the Linux desktop. It looks and works
-        like Outlook on Windows, and it is a real desktop app, not a wrapper around the web version.
-      </p>
+    <main id="main">
+      <div class="hero wrap">
+        <p class="label">Open source mail client for the Linux desktop</p>
+        <div class="hero-text">
+          <h1>
+            <span>First-class mail</span>
+            <span>for Linux<i>.</i></span>
+          </h1>
+          <p class="lead">
+            Outlo Mail looks and works like the new Outlook: the ribbon, Focused and Other,
+            conversations and the shortcuts you know. Your mail is kept on your own computer, so it
+            works offline and search answers at once.
+          </p>
+          <div class="actions">
+            <a class="button" href="#install">Install Outlo Mail</a>
+            <a href="https://github.com/SiroxCW/Outlo">Read the source on GitHub</a>
+          </div>
+        </div>
 
-      <p class="notice">
-        The project is in early development. There is no release yet. You can follow the progress on
-        GitHub.
-      </p>
+        <!-- A postage stamp with the icon of the app, where the stamp of a letter goes. -->
+        <svg
+          class="postage"
+          viewBox="0 0 180 220"
+          role="img"
+          aria-label="A postage stamp with the icon of Outlo Mail"
+        >
+          <defs>
+            <mask
+              id="perforation"
+              maskUnits="userSpaceOnUse"
+              x="-6"
+              y="-6"
+              width="162"
+              height="203"
+            >
+              <rect width="149.6" height="190.4" fill="#fff" />
+              <rect
+                width="149.6"
+                height="190.4"
+                fill="none"
+                stroke="#000"
+                stroke-width="8.2"
+                stroke-dasharray="0 13.6"
+                stroke-linecap="round"
+              />
+            </mask>
+            <pattern id="engraving" width="3" height="3" patternUnits="userSpaceOnUse">
+              <path d="M0 1.5h3" stroke="#0d5ca8" stroke-width="0.5" opacity="0.3" />
+            </pattern>
+          </defs>
+          <g transform="rotate(5 90 110) translate(15.2 14.8)">
+            <g class="stamp">
+              <g mask="url(#perforation)">
+                <rect width="149.6" height="190.4" fill="#fbf8f1" />
+              </g>
+              <rect x="11" y="11" width="127.6" height="168.4" fill="#e3edf7" />
+              <rect x="11" y="11" width="127.6" height="168.4" fill="url(#engraving)" />
+              <rect
+                x="11"
+                y="11"
+                width="127.6"
+                height="168.4"
+                fill="none"
+                stroke="#0d5ca8"
+                stroke-width="1.4"
+              />
+              <rect
+                x="15.5"
+                y="15.5"
+                width="118.6"
+                height="159.4"
+                fill="none"
+                stroke="#0d5ca8"
+                stroke-width="0.6"
+              />
+              <text
+                class="engraved"
+                x="74.8"
+                y="36"
+                font-size="11.5"
+                letter-spacing="2.6"
+                text-anchor="middle"
+                fill="#0d5ca8"
+              >
+                OUTLO MAIL
+              </text>
+              <image href="icon.svg" x="30.8" y="45" width="88" height="88" />
+              <text x="24" y="163" font-size="8.5" letter-spacing="2" fill="#0d5ca8">LINUX</text>
+              <text class="engraved" x="127" y="166" text-anchor="end" fill="#0d5ca8">
+                <tspan font-size="31">1</tspan>
+                <tspan font-size="12" dy="-13">st</tspan>
+              </text>
+            </g>
+          </g>
+        </svg>
+      </div>
 
-      <p>
-        <a class="button" href="https://github.com/SiroxCW/outlook-for-linux">View on GitHub</a>
-      </p>
+      <figure class="compare">
+        <div class="compare-frame">
+          <img
+            src="screenshots/preview_light.png"
+            alt="The same window of Outlo Mail in its light theme"
+            width="1840"
+            height="1177"
+          />
+          <img
+            class="over"
+            src="screenshots/preview_main.png"
+            alt="Outlo Mail in its dark theme: the ribbon on top, the folders of three accounts on the left, the Focused inbox with categories in the middle, and a conversation in the reading pane"
+            width="1840"
+            height="1177"
+            fetchpriority="high"
+          />
+          <input
+            type="range"
+            min="2"
+            max="98"
+            value="50"
+            aria-label="Show more of the dark or of the light theme"
+          />
+          <span class="handle">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="#fff"
+              stroke-width="2.6"
+              aria-hidden="true"
+            >
+              <path d="M9 6l-6 6 6 6M15 6l6 6-6 6" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </span>
+        </div>
+        <figcaption>
+          <b>Fig. 1</b> One window, two themes: drag the handle to compare. The mail in these
+          pictures is invented. It comes from the demo that is built into the app.
+        </figcaption>
+      </figure>
 
-      <h2>What we are building</h2>
-      <ul>
-        <li>Microsoft accounts first: outlook.com, hotmail and work or school accounts.</li>
-        <li>Several accounts at once, with one unified inbox.</li>
-        <li>Gmail and every other provider that offers IMAP and SMTP.</li>
-        <li>
-          The layout you know: folder pane, message list, reading pane, ribbon and the same keyboard
-          shortcuts.
-        </li>
-        <li>Works offline, with fast local search across all accounts.</li>
-        <li>
-          Web mode for every Microsoft account: the app shows Outlook on the web and needs no
-          permission to your mailbox. Company and school accounts work this way even where the
-          organization does not allow other mail apps.
-        </li>
-        <li>Packages for Fedora, Debian, Ubuntu, openSUSE and Arch, plus a Flatpak.</li>
-      </ul>
+      <section class="contents wrap" id="contents">
+        <div class="intro">
+          <p class="label">Contents</p>
+          <h2>What is in the envelope</h2>
+          <p>
+            What you expect from the mail client you use all day, and nothing that watches you while
+            you do.
+          </p>
+        </div>
 
-      <h2>Your mail stays yours</h2>
-      <p>
-        The app talks directly to your mail provider and keeps your mail on your own computer. We
-        run no servers that see your data. There are no ads and there is no telemetry. The
-        <a href="privacy.html">privacy policy</a> has the details.
-      </p>
+        <div class="form">
+          <p class="form-head">
+            <span>Declaration of contents</span>
+            <span>May be opened by anyone</span>
+          </p>
+          <p class="form-ticks" aria-hidden="true">
+            <span class="ticked">Gift</span>
+            <span>Merchandise</span>
+            <span>Commercial sample</span>
+          </p>
+          <ol>
+            <li>
+              <h3>The layout you know</h3>
+              <p>
+                App bar, ribbon, folder pane, Focused and Other, reading pane. Conversations are one
+                row in the list and stacked when you open them, and the keyboard shortcuts are those
+                of Outlook.
+              </p>
+            </li>
+            <li>
+              <h3>Your Microsoft accounts</h3>
+              <p>
+                Outlook.com, Hotmail and Live, and Microsoft 365 accounts from work or school,
+                several of them side by side. Where an organization allows no other mail app, web
+                mode shows Outlook on the web in a session of its own.
+              </p>
+            </li>
+            <li>
+              <h3>A real desktop client</h3>
+              <p>
+                Your mail is kept in a database on your own computer. Search answers at once, also
+                offline, and what you do without a connection reaches the server when you are back.
+              </p>
+            </li>
+            <li>
+              <h3>Writing, properly</h3>
+              <p>
+                Formatted or plain text, a signature for each account, attachments and pictures by
+                drag and drop, drafts saved as you type, and a few seconds to undo a send.
+              </p>
+            </li>
+            <li>
+              <h3>Order in the inbox</h3>
+              <p>
+                Flags, categories in their colors, archive, move and junk, for one message or for
+                hundreds, with the mouse, the menu or the keyboard.
+              </p>
+            </li>
+            <li>
+              <h3>Nothing that watches you</h3>
+              <p>
+                No ads and no telemetry. Mail is cleaned and shown without scripts, pictures from
+                the internet stay blocked until you ask for them, and your sign-ins rest in the
+                keyring of your desktop.
+              </p>
+            </li>
+          </ol>
+          <dl>
+            <div>
+              <dt>Value</dt>
+              <dd>0.00, free software</dd>
+            </div>
+            <div>
+              <dt>Net weight</dt>
+              <dd>About 100 MB</dd>
+            </div>
+            <div>
+              <dt>License</dt>
+              <dd>GPL-3.0</dd>
+            </div>
+          </dl>
+        </div>
+      </section>
 
-      <h2>Open source</h2>
-      <p>
-        outlook-for-linux is free software under the GNU General Public License, version 3. The
-        source code is on
-        <a href="https://github.com/SiroxCW/outlook-for-linux">GitHub</a>, and that is also the
-        place for questions and bug reports.
-      </p>
+      <section class="writing wrap">
+        <figure>
+          <img
+            src="screenshots/preview_compose.png"
+            alt="A reply being written in Outlo Mail, with formatting buttons and a picture of a cat in the text"
+            width="1840"
+            height="1177"
+            loading="lazy"
+          />
+        </figure>
+        <div>
+          <p class="label">Fig. 2 &nbsp; Writing</p>
+          <h2>Answer right where you read</h2>
+          <p>
+            A reply opens on top of its conversation. Format the text or switch to plain text, drop
+            in a picture and drag it to the size you want, then send. For a few seconds you can
+            still take it back.
+          </p>
+          <p class="aside">
+            Just looking? Choose "Open the demo" on the welcome screen. It brings its own invented
+            mail, so you can try everything without adding an account.
+          </p>
+        </div>
+      </section>
+
+      <section class="delivery" id="install">
+        <div class="wrap">
+          <div class="envelope">
+            <div class="envelope-inner">
+              <div>
+                <p class="label">Delivery</p>
+                <h2>Delivered by your package manager</h2>
+                <p>
+                  Add the repository once. From then on Outlo Mail gets its updates together with
+                  the rest of your system. The packages are signed with this key:
+                </p>
+                <p class="registered">
+                  <b>R</b>
+                  <span>
+                    <small>Outlo Mail packages</small>
+                    1EF3 4541 70AD DCF0 7BEF<br />8F43 0689 6FA0 2AB0 8E9C
+                  </span>
+                </p>
+                <p>For x86_64 and ARM64.</p>
+              </div>
+
+              <div class="tabs">
+                <input type="radio" name="system" id="tab-apt" checked />
+                <label for="tab-apt">Ubuntu, Debian, Mint</label>
+                <input type="radio" name="system" id="tab-dnf" />
+                <label for="tab-dnf">Fedora</label>
+                <input type="radio" name="system" id="tab-appimage" />
+                <label for="tab-appimage">AppImage</label>
+
+                <div class="panel" id="panel-apt">
+                  <div class="commands">
+                    <pre><code>sudo install -d /etc/apt/keyrings
+wget -qO- https://siroxcw.github.io/Outlo/outlo-packages.asc \
+  | sudo tee /etc/apt/keyrings/outlo.asc &gt;/dev/null
+wget -qO- https://siroxcw.github.io/Outlo/outlo.sources \
+  | sudo tee /etc/apt/sources.list.d/outlo.sources &gt;/dev/null
+sudo apt update &amp;&amp; sudo apt install outlo</code></pre>
+                  </div>
+                  <p>
+                    These lines store the key of the packages, add the repository and install the
+                    app.
+                  </p>
+                </div>
+
+                <div class="panel" id="panel-dnf">
+                  <div class="commands">
+                    <pre><code>sudo curl -fsSLo /etc/yum.repos.d/outlo.repo \
+  https://siroxcw.github.io/Outlo/outlo.repo
+sudo dnf install outlo</code></pre>
+                  </div>
+                  <p>
+                    dnf asks once whether to import the key "Outlo Mail packages". Compare its
+                    fingerprint with the one on this page before you agree.
+                  </p>
+                </div>
+
+                <div class="panel" id="panel-appimage">
+                  <p>
+                    For every other distribution there is an AppImage. Download it from the latest
+                    release, make it executable and start it. It does not update itself.
+                  </p>
+                  <p>
+                    On Ubuntu 24.04 and newer, use the repository instead: there an AppImage cannot
+                    use the sandbox that the app relies on.
+                  </p>
+                  <p>
+                    <a class="button" href="https://github.com/SiroxCW/Outlo/releases/latest"
+                      >Open the latest release</a
+                    >
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+          <p class="note">
+            Each <a href="https://github.com/SiroxCW/Outlo/releases">release on GitHub</a> also has
+            the .deb and .rpm files to install by hand, with their checksums.
+          </p>
+        </div>
+      </section>
+
+      <section class="postscript wrap">
+        <p class="ps" aria-hidden="true">P.S.</p>
+        <div>
+          <h2>Not in the envelope yet</h2>
+          <ul>
+            <li>Gmail and other IMAP accounts</li>
+            <li>Creating, renaming and deleting folders</li>
+            <li>Creating new categories</li>
+            <li>Writing in a window of its own</li>
+            <li>Calendar and People outside web mode</li>
+            <li>A package for Arch Linux in the AUR</li>
+          </ul>
+          <p>
+            Outlo Mail is young and under active development. If something is missing or does not
+            work for you, <a href="https://github.com/SiroxCW/Outlo/issues">tell us on GitHub</a>.
+            What changed with each version is on the
+            <a href="https://github.com/SiroxCW/Outlo/releases">releases page</a>.
+          </p>
+        </div>
+      </section>
     </main>
 
-    <footer>
-      <p>
-        outlook-for-linux is an independent project. It is not affiliated with, endorsed by or
-        sponsored by Microsoft. Outlook and Microsoft are trademarks of the Microsoft group of
-        companies.
-      </p>
+    <footer class="colophon">
+      <div class="wrap">
+        <address>
+          <b>Outlo Mail</b>
+          An open source project<br />
+          <a href="https://github.com/SiroxCW/Outlo">github.com/SiroxCW/Outlo</a><br />
+          <a href="https://github.com/SiroxCW/Outlo/blob/main/LICENSE">GPL-3.0</a>
+        </address>
+        <ul>
+          <li><a href="privacy.html">Privacy policy</a></li>
+          <li><a href="https://github.com/SiroxCW/Outlo/releases">Releases</a></li>
+          <li><a href="https://github.com/SiroxCW/Outlo/issues">Report a problem</a></li>
+        </ul>
+        <div class="legal">
+          <p>
+            Outlo Mail is an independent project. It is not affiliated with, endorsed by or
+            sponsored by Microsoft. Outlook and Microsoft are trademarks of the Microsoft group of
+            companies.
+          </p>
+          <p>
+            The app icon incorporates the Linux mascot Tux by Larry Ewing and The GIMP. This website
+            sets no cookies and loads nothing from other servers.
+          </p>
+        </div>
+      </div>
+      <div class="airmail"></div>
     </footer>
   </body>
 </html>

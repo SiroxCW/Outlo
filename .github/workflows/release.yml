@@ -4,6 +4,8 @@ name: Release
 # start, signs them and publishes them as a GitHub Release, with the signed index apt reads from
 # the latest release. Then the website rebuilds the dnf repository from it. A test tag like
 # v1.0.0-rc.1 makes a pre-release, which apt and dnf users do not get.
+# The release starts with the notes GitHub writes, a link to what changed since the release
+# before. What is new is written on its page on GitHub afterwards.
 # Run by hand ("Run workflow"), it only builds and checks, and publishes nothing.
 
 on:
@@ -52,13 +54,6 @@ jobs:
             echo "prerelease=$prerelease"
           } >> "$GITHUB_OUTPUT"
           echo "Version $version, publish: $publish, pre-release: $prerelease"
-      - name: Release notes
-        run: node scripts/release-notes.mjs "${{ steps.version.outputs.version }}" > release-notes.md
-      - uses: actions/upload-artifact@v7
-        with:
-          name: release-notes
-          path: release-notes.md
-          if-no-files-found: error
 
   build:
     needs: prepare
@@ -153,7 +148,7 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --title "Outlo Mail ${GITHUB_REF_NAME#v}" \
-            --notes-file artifacts/release-notes/release-notes.md \
+            --generate-notes \
             "${flags[@]}"
       # The website builds the dnf repository from the latest release, and rpm-test from this one.
       - name: Update the dnf repository on the website

@@ -104,7 +104,16 @@ npm run package
 
 Builds AppImage, `.deb`, `.rpm`, and `.tar.gz` packages into `dist/`. On Fedora, building `.deb` and `.rpm` packages requires `libxcrypt-compat`. A Flatpak manifest for building it yourself is in `packaging/flatpak/`.
 
-Releases are built by the Release workflow (`.github/workflows/release.yml`) when a version tag such as `v1.0.0` is pushed. It takes the release notes from `CHANGELOG.md`.
+Releases are built by the Release workflow (`.github/workflows/release.yml`) when a version tag such as `v1.0.0` is pushed. What is new in a release is written on its page on GitHub.
+
+### Website
+
+The pages in `website/` are put together with the screenshots, the icon and the package repository by `scripts/build-site.sh`, which the Website workflow runs. To look at them on your own computer:
+
+```sh
+PAGES_ONLY=1 scripts/build-site.sh _site
+python3 -m http.server -d _site
+```
 
 ## Logs
 
@@ -133,7 +142,7 @@ Outlo Mail is licensed under the [GNU General Public License v3.0](LICENSE).
 
 Credits: [SiroxCW](https://github.com/SiroxCW), [phimaster0303](https://github.com/phimaster0303)
 
-The app includes Microsoft's Selawik font under the SIL Open Font License (see `src/renderer/public/fonts/LICENSE.txt`).
+The app includes Microsoft's Selawik font under the SIL Open Font License (see `src/renderer/public/fonts/LICENSE.txt`). The website also uses the fonts Besley and DM Mono under the same license (see `website/fonts/`).
 
 The app icon incorporates the Linux mascot [Tux](https://commons.wikimedia.org/wiki/File:Tux.png) by Larry Ewing (`lewing@isc.tamu.edu`) and The GIMP.
 

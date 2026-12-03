@@ -8,6 +8,9 @@ on:
     branches: [main]
     paths:
       - website/**
+      - .github/screenshots/**
+      - resources/icon.svg
+      - src/renderer/public/fonts/**
       - packaging/outlo-packages.asc
       - packaging/outlo.repo
       - packaging/outlo.sources

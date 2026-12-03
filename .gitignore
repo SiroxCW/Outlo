@@ -2,6 +2,7 @@
 node_modules
 out
 dist
+_site
 *.tsbuildinfo
 .eslintcache
 packaging/flatpak/generated-sources.json

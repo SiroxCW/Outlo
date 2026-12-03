@@ -1,456 +1,1084 @@
-/* Light only, styled after Microsoft Fluent. Dark mode is left to extensions like Dark Reader. */
+/* The website of Outlo Mail. Its pages look like postal stationery: paper, an airmail edge, a
+   stamp, and typewritten labels. Nothing is loaded from other servers, so the
+   fonts are files of the site. */
 
-:root {
-  color-scheme: light;
-  --brand: #0f6cbd;
-  --brand-hover: #115ea3;
-  --brand-pressed: #0c3b5e;
-  --brand-tint: #ebf3fc;
-  --fg: #242424;
-  --fg-2: #424242;
-  --fg-3: #616161;
-  --stroke: #d1d1d1;
-  --stroke-2: #e0e0e0;
-  --bg: #ffffff;
-  --bg-2: #fafafa;
-  --bg-3: #f5f5f5;
-  --shadow-4: 0 0 2px rgba(0, 0, 0, 0.12), 0 2px 4px rgba(0, 0, 0, 0.14);
-  --shadow-16: 0 0 2px rgba(0, 0, 0, 0.12), 0 8px 16px rgba(0, 0, 0, 0.14);
+@font-face {
+  font-family: 'Besley';
+  src: url('fonts/besley.woff2') format('woff2');
+  font-weight: 400 900;
+  font-display: swap;
 }
 
-* {
+@font-face {
+  font-family: 'Selawik';
+  src: url('fonts/selawik-regular.woff2') format('woff2');
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Selawik';
+  src: url('fonts/selawik-semibold.woff2') format('woff2');
+  font-weight: 600;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'DM Mono';
+  src: url('fonts/dm-mono-regular.woff2') format('woff2');
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'DM Mono';
+  src: url('fonts/dm-mono-medium.woff2') format('woff2');
+  font-weight: 500;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light dark;
+
+  --paper: #f3eee3;
+  --paper-deep: #e9e1d0;
+  --card: #fbf8f1;
+  --ink: #18202c;
+  --ink-soft: #545e6d;
+  --rule: #cfc6b2;
+  --red: #cf3a2b;
+  --red-text: #b22d1f;
+  --blue: #0f6cbd;
+  /* The band behind the envelope and the blocks of commands are dark in both schemes. */
+  --band: #151c27;
+  --band-ink: #efe8d9;
+  --band-soft: #a7afbb;
+  --code: #141a24;
+  --shadow: rgb(24 32 44 / 0.22);
+  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .2 0 0 0 0 .15 0 0 0 0 .08 0 0 0 .16 0'/%3E%3C/filter%3E%3Crect width='240' height='240' filter='url(%23g)'/%3E%3C/svg%3E");
+
+  --display: 'Besley', 'Rockwell', 'Georgia', serif;
+  --text: 'Selawik', 'Segoe UI', system-ui, sans-serif;
+  --mono: 'DM Mono', ui-monospace, 'Cascadia Mono', 'DejaVu Sans Mono', monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #11151c;
+    --paper-deep: #0c0f15;
+    --card: #1a202a;
+    --ink: #ece5d6;
+    --ink-soft: #a2aab6;
+    --rule: #2f3745;
+    --red: #e55546;
+    --red-text: #f0786b;
+    --blue: #4c9fee;
+    --band: #0a0d12;
+    --code: #0a0d12;
+    --shadow: rgb(0 0 0 / 0.5);
+    --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .07 0'/%3E%3C/filter%3E%3Crect width='240' height='240' filter='url(%23g)'/%3E%3C/svg%3E");
+  }
+}
+
+*,
+*::before,
+*::after {
   box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  scroll-padding-top: 1.5rem;
 }
 
 body {
   margin: 0;
-  background: var(--bg);
-  color: var(--fg);
-  font-family:
-    'Segoe UI',
-    'Segoe UI Web (West European)',
-    -apple-system,
-    BlinkMacSystemFont,
-    Roboto,
-    'Helvetica Neue',
-    sans-serif;
-  font-size: 15px;
-  line-height: 1.5;
+  background-color: var(--paper);
+  background-image: var(--grain);
+  color: var(--ink);
+  font: 1.0625rem/1.65 var(--text);
+  overflow-x: clip;
 }
 
-a {
-  color: var(--brand);
-}
-
-a:hover {
-  color: var(--brand-hover);
-}
-
-a:focus-visible,
-.btn:focus-visible {
-  outline: 2px solid var(--fg);
-  outline-offset: 2px;
-}
-
-.container {
-  max-width: 64rem;
-  margin-left: auto;
-  margin-right: auto;
-  padding-left: 1.5rem;
-  padding-right: 1.5rem;
-}
-
-.container-wide {
-  max-width: 72rem;
-}
-
-/* App bar, like the blue header in Outlook on the web */
-
-.appbar {
-  background: var(--brand);
-  color: #ffffff;
-}
-
-.appbar-inner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  height: 48px;
-  max-width: 72rem;
-  margin: 0 auto;
-  padding: 0 1.5rem;
-}
-
-.appbar-brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.6rem;
-  color: #ffffff;
-  font-size: 16px;
-  font-weight: 600;
-  text-decoration: none;
-}
-
-.appbar-brand:hover {
-  color: #ffffff;
-}
-
-.appbar-brand img {
+img,
+svg {
   display: block;
+  max-width: 100%;
 }
 
-.appbar-nav {
-  display: flex;
-  height: 100%;
-}
-
-.appbar-nav a {
-  display: flex;
-  align-items: center;
-  padding: 0 0.85rem;
-  color: #ffffff;
-  font-size: 14px;
-  text-decoration: none;
-}
-
-.appbar-nav a:hover {
-  background: var(--brand-hover);
-  color: #ffffff;
-}
-
-.top-info {
-  padding: 0.55rem 0;
-  background: var(--brand-tint);
-  border-bottom: 1px solid #d2e4f8;
-  color: var(--fg-2);
-  font-size: 13.5px;
-  text-align: center;
-}
-
-/* Hero */
-
-.hero {
-  padding-top: 2.75rem;
-  padding-bottom: 4.5rem;
-}
-
-.hero-row {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 2.25rem;
-  margin-bottom: 2.5rem;
-}
-
-.hero-logo {
-  flex-shrink: 0;
-  display: block;
-}
-
-.hero-text {
-  max-width: 36rem;
-  text-align: left;
-}
-
-.hero h1 {
-  margin: 0 0 0.75rem;
-  font-size: clamp(2rem, 4vw, 3rem);
-  font-weight: 600;
-  line-height: 1.15;
-  letter-spacing: -0.01em;
+h1,
+h2,
+h3 {
+  margin: 0;
+  font-family: var(--display);
+  font-synthesis: none;
   text-wrap: balance;
 }
 
+h2 {
+  font-size: clamp(1.9rem, 3.7vw, 2.9rem);
+  font-weight: 750;
+  line-height: 1.08;
+  letter-spacing: -0.015em;
+}
+
+p {
+  margin: 0 0 1em;
+  text-wrap: pretty;
+}
+
+a {
+  color: inherit;
+  text-decoration-line: underline;
+  text-decoration-color: var(--red);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.2em;
+  transition: color 0.15s;
+}
+
+a:hover {
+  color: var(--red-text);
+}
+
+:focus-visible {
+  outline: 3px solid var(--blue);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+
+::selection {
+  background: var(--red);
+  color: #fff;
+}
+
+.wrap {
+  width: min(100% - 2.5rem, 72rem);
+  margin-inline: auto;
+}
+
+.skip {
+  position: absolute;
+  left: 1rem;
+  top: -4rem;
+  z-index: 5;
+  padding: 0.5rem 0.9rem;
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.skip:focus {
+  top: 1.25rem;
+}
+
+/* A label as on a form: small typewritten capitals. */
+.label {
+  margin: 0 0 1.1rem;
+  color: var(--red-text);
+  font: 500 0.75rem/1.4 var(--mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+/* The edge of an airmail envelope. */
+.airmail {
+  height: 12px;
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--red) 0 18px,
+    transparent 18px 30px,
+    var(--blue) 30px 48px,
+    transparent 48px 60px
+  );
+}
+
+.masthead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 2rem;
+  padding-block: 1.4rem;
+}
+
+.wordmark {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  font: 750 1.3rem/1 var(--display);
+  letter-spacing: -0.01em;
+  text-decoration: none;
+}
+
+.wordmark:hover {
+  color: inherit;
+}
+
+.wordmark img {
+  width: 2.1rem;
+  height: 2.1rem;
+}
+
+.masthead nav {
+  display: flex;
+  gap: clamp(1rem, 3vw, 2.2rem);
+  font: 500 0.75rem/1 var(--mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.masthead nav a {
+  padding-block: 0.5rem;
+  text-decoration-color: transparent;
+}
+
+.masthead nav a:hover,
+.masthead nav a[aria-current] {
+  color: inherit;
+  text-decoration-color: var(--red);
+}
+
+/* The first screen: the words on the left, the stamp beside them, as tall as they are. */
+.hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, clamp(9rem, 26vw, 22rem));
+  column-gap: clamp(1.5rem, 3vw, 3rem);
+  align-items: center;
+  padding-block: clamp(2rem, 5vw, 4.25rem) clamp(2.5rem, 5vw, 4rem);
+}
+
+.hero .label {
+  grid-column: 1;
+  align-self: end;
+}
+
+.hero-text {
+  grid-column: 1;
+}
+
+.hero h1 {
+  font-size: clamp(2.7rem, 7.1vw, 5.6rem);
+  font-weight: 800;
+  line-height: 0.98;
+  letter-spacing: -0.025em;
+}
+
+.hero h1 span {
+  display: block;
+}
+
+/* The headline is as large as its two lines fit beside the stamp, whatever the width. */
+.hero-text {
+  container-type: inline-size;
+}
+
+@supports (font-size: 1cqi) {
+  .hero h1 {
+    font-size: min(11.6cqi, 5.6rem);
+  }
+
+  .hero h1 span {
+    white-space: nowrap;
+  }
+}
+
+.hero h1 i {
+  color: var(--red);
+  font-style: normal;
+}
+
 .lead {
-  margin: 0 0 1.5rem;
-  color: var(--fg-2);
-  font-size: 17px;
+  max-width: 35rem;
+  margin: 1.75rem 0 2.25rem;
+  font-size: clamp(1.125rem, 1.6vw, 1.3rem);
+  line-height: 1.55;
 }
 
 .actions {
   display: flex;
   flex-wrap: wrap;
-  justify-content: flex-start;
-  gap: 0.75rem;
+  align-items: center;
+  gap: 1rem 1.75rem;
 }
 
-.btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 40px;
-  padding: 0 1.25rem;
-  border: 1px solid transparent;
+.button {
+  display: inline-block;
+  padding: 0.85rem 1.45rem;
   border-radius: 4px;
-  font-size: 15px;
+  background: var(--ink);
+  color: var(--paper);
   font-weight: 600;
   text-decoration: none;
+  box-shadow: 0 0 0 var(--red);
+  transition:
+    transform 0.16s ease-out,
+    box-shadow 0.16s ease-out;
 }
 
-.btn-primary {
-  background: var(--brand);
-  color: #ffffff;
+/* As a print whose second colour is a little off. */
+.button:hover {
+  color: var(--paper);
+  transform: translate(-3px, -3px);
+  box-shadow: 4px 4px 0 var(--red);
 }
 
-.btn-primary:hover {
-  background: var(--brand-hover);
-  color: #ffffff;
+.button:active {
+  transform: none;
+  box-shadow: 0 0 0 var(--red);
 }
 
-.btn-primary:active {
-  background: var(--brand-pressed);
-}
-
-.btn-secondary {
-  background: #ffffff;
-  border-color: var(--stroke);
-  color: var(--fg);
-}
-
-.btn-secondary:hover {
-  background: var(--bg-3);
-  border-color: #c7c7c7;
-  color: var(--fg);
-}
-
-.status {
-  margin: 0.85rem 0 0;
-  color: var(--fg-3);
-  font-size: 13px;
-}
-
-/* Screenshots */
-
-.shot {
-  margin: 0;
-}
-
-.shot img,
-.placeholder {
-  display: block;
+.postage {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  justify-self: end;
   width: 100%;
-  aspect-ratio: 16 / 10;
-  border-radius: 8px;
+  max-width: 22rem;
+  overflow: visible;
 }
 
-.shot img {
+.postage text {
+  font-family: var(--mono);
+  font-weight: 500;
+}
+
+.postage .engraved {
+  font-family: var(--display);
+}
+
+.postage .stamp {
+  filter: drop-shadow(0 8px 14px var(--shadow));
+}
+
+/* One window in both themes. The dark picture lies over the light one, cut at the handle. */
+.compare {
+  width: min(100% - 1.5rem, 78rem);
+  margin: 0 auto;
+}
+
+.compare-frame {
+  --split: 50%;
+  position: relative;
+  filter: drop-shadow(0 28px 34px var(--shadow));
+}
+
+.compare-frame img {
+  width: 100%;
   height: auto;
 }
 
-.placeholder {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 0.15rem;
-  padding: 1rem;
-  background: var(--bg-3);
-  color: var(--fg-3);
+.compare-frame .over {
+  position: absolute;
+  inset: 0;
+  clip-path: inset(0 calc(100% - var(--split)) 0 0);
+}
+
+.compare-frame input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: ew-resize;
+  touch-action: pan-y;
+}
+
+.compare-frame .handle {
+  position: absolute;
+  top: 1.1%;
+  bottom: 3.5%;
+  left: var(--split);
+  width: 3px;
+  margin-left: -1.5px;
+  background: var(--red);
+  pointer-events: none;
+}
+
+.compare-frame .handle svg {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 2.75rem;
+  max-width: none;
+  height: 2.75rem;
+  padding: 0.6rem;
+  border: 3px solid #fff;
+  border-radius: 50%;
+  background: var(--red);
+  transform: translate(-50%, -50%);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.35);
+}
+
+.compare-frame input:focus-visible ~ .handle svg {
+  outline: 3px solid var(--blue);
+  outline-offset: 3px;
+}
+
+/* Without the script the picture stays cut in the middle. */
+html:not(.js) .compare-frame input,
+html:not(.js) .compare-frame .handle svg {
+  display: none;
+}
+
+figcaption {
+  max-width: 46rem;
+  margin: 1.1rem auto 0;
+  padding-inline: 0.5rem;
+  color: var(--ink-soft);
+  font-size: 0.95rem;
   text-align: center;
 }
 
-.placeholder strong {
-  font-weight: 600;
+figcaption b {
+  margin-right: 0.6em;
+  color: var(--red-text);
+  font: 500 0.75rem var(--mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
 }
 
-.placeholder span {
-  font-size: 13px;
+section {
+  padding-block: clamp(3.5rem, 9vw, 7rem);
 }
 
-.shot-main img,
-.shot-main .placeholder {
-  box-shadow: var(--shadow-16);
-}
-
-.shot figcaption {
-  margin-top: 0.75rem;
-  color: var(--fg-2);
-  font-size: 14px;
-}
-
-/* Features */
-
-.features {
+/* What is in the envelope, on a customs declaration. */
+.contents {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 2rem;
-  padding-top: 1rem;
-  padding-bottom: 4.5rem;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
+  gap: 2rem clamp(1.5rem, 4vw, 4rem);
+  align-items: start;
 }
 
-.feature-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  margin-bottom: 0.9rem;
-  background: var(--brand-tint);
-  border-radius: 8px;
-  color: var(--brand);
+.contents .intro {
+  position: sticky;
+  top: 2rem;
 }
 
-.feature h2 {
-  margin: 0 0 0.35rem;
-  font-size: 18px;
-  font-weight: 600;
+.contents .intro p:last-child {
+  margin-top: 1.25rem;
+  color: var(--ink-soft);
 }
 
-.feature p {
-  margin: 0;
-  color: var(--fg-2);
+.form {
+  border: 1.5px solid var(--ink);
+  background-color: var(--card);
+  background-image: var(--grain);
+  box-shadow: 0 18px 30px -22px var(--shadow);
 }
 
-/* Gallery */
-
-.gallery {
-  padding: 4rem 0 4.5rem;
-  background: var(--bg-2);
-  border-top: 1px solid var(--stroke-2);
-}
-
-.gallery h2 {
-  margin: 0 0 1.5rem;
-  font-size: 24px;
-  font-weight: 600;
-}
-
-.gallery-grid {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 1.5rem;
-}
-
-.gallery .placeholder,
-.gallery .shot img {
-  background: #ffffff;
-  box-shadow: var(--shadow-4);
-}
-
-/* Footer */
-
-.footer {
-  padding: 1.75rem 0 2.25rem;
-  background: var(--bg-3);
-  border-top: 1px solid var(--stroke-2);
-  font-size: 13px;
-}
-
-.footer-links {
+.form-head,
+.form-ticks {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem 1.5rem;
-  margin-bottom: 0.75rem;
-}
-
-.footer-links a {
-  color: var(--fg-2);
-  text-decoration: none;
-}
-
-.footer-links a:hover {
-  color: var(--fg);
-  text-decoration: underline;
-}
-
-.disclaimer {
-  max-width: 48rem;
+  justify-content: space-between;
+  gap: 0.35rem 1.5rem;
   margin: 0;
-  color: var(--fg-3);
+  padding: 0.7rem 1.1rem;
+  font: 500 0.72rem/1.5 var(--mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
 }
 
-@media (max-width: 760px) {
-  .appbar-nav a:first-child {
-    display: none;
-  }
-
-  .hero {
-    padding-top: 2rem;
-    padding-bottom: 3rem;
-  }
-
-  .hero-row {
-    flex-direction: column;
-    gap: 1.25rem;
-    margin-bottom: 2rem;
-  }
-
-  .hero-logo {
-    width: 76px;
-    height: 76px;
-  }
-
-  .hero-text {
-    text-align: center;
-  }
-
-  .actions {
-    justify-content: center;
-  }
-
-  .features,
-  .gallery-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .features {
-    gap: 1.75rem;
-  }
+.form-head {
+  border-bottom: 1.5px solid var(--ink);
 }
 
-/* Text pages (privacy.html) */
-
-.doc main,
-.doc > footer {
-  max-width: 46rem;
-  margin: 0 auto;
-  padding-left: 1.5rem;
-  padding-right: 1.5rem;
+.form-head span:last-child {
+  color: var(--ink-soft);
 }
 
-.doc main {
-  padding-top: 1.5rem;
-  padding-bottom: 3rem;
+.form-ticks {
+  justify-content: flex-start;
+  border-bottom: 1px solid var(--ink);
 }
 
-.doc h1 {
-  margin: 1rem 0 0.5rem;
-  font-size: 32px;
-  font-weight: 600;
+.form-ticks span::before {
+  content: '';
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  margin-right: 0.6em;
+  border: 1.5px solid var(--ink);
+  vertical-align: -0.15em;
+}
+
+.form-ticks .ticked::before {
+  background:
+    linear-gradient(45deg, transparent 43%, var(--red) 43% 57%, transparent 57%),
+    linear-gradient(-45deg, transparent 43%, var(--red) 43% 57%, transparent 57%);
+}
+
+.form ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: row;
+}
+
+.form li {
+  display: grid;
+  grid-template-columns: 3.75rem minmax(0, 13.5rem) minmax(0, 1fr);
+  border-bottom: 1px solid var(--rule);
+  counter-increment: row;
+}
+
+.form li::before {
+  content: counter(row, decimal-leading-zero);
+  padding: 1.3rem 0 0 1.1rem;
+  color: var(--red-text);
+  font: 500 0.8rem var(--mono);
+  letter-spacing: 0.08em;
+}
+
+.form h3 {
+  padding: 1.1rem 1.1rem 1.1rem 0;
+  font-size: 1.2rem;
+  font-weight: 700;
   line-height: 1.25;
 }
 
-.doc h2 {
-  margin: 2rem 0 0.5rem;
-  font-size: 20px;
-  font-weight: 600;
+.form li p {
+  margin: 0;
+  padding: 1.1rem 1.1rem 1.15rem;
+  border-left: 1px solid var(--rule);
+  font-size: 1rem;
+  line-height: 1.6;
 }
 
-.doc main p,
-.doc main ul {
-  margin: 0.5rem 0 1rem;
+.form dl {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  margin: 0;
+  border-top: 1.5px solid var(--ink);
+  margin-top: -1px;
 }
 
-.doc main ul {
-  padding-left: 1.25rem;
+.form dl div {
+  padding: 0.7rem 1.1rem 0.85rem;
 }
 
-.doc main li {
-  margin: 0.25rem 0;
+.form dl div + div {
+  border-left: 1px solid var(--ink);
 }
 
-.doc .notice {
-  padding: 0.75rem 1rem;
-  background: var(--brand-tint);
-  border-left: 4px solid var(--brand);
-  border-radius: 4px;
+.form dt {
+  color: var(--ink-soft);
+  font: 500 0.68rem/1.6 var(--mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
 }
 
-.doc > footer {
+.form dd {
+  margin: 0;
+  font: 700 1.05rem/1.3 var(--display);
+}
+
+/* Writing a message: the picture runs off the left edge, the words stand beside it. */
+.writing {
+  display: grid;
+  grid-template-columns: minmax(0, 8fr) minmax(0, 4fr);
+  gap: 2rem clamp(1.5rem, 4vw, 4rem);
+  align-items: center;
+  padding-top: 0;
+}
+
+.writing figure {
+  margin: 0;
+}
+
+.writing img {
+  width: 128%;
+  max-width: none;
+  height: auto;
+  margin-left: -28%;
+  filter: drop-shadow(0 24px 30px var(--shadow));
+}
+
+.writing figcaption {
+  margin-left: 0;
+  padding: 0;
+  text-align: left;
+}
+
+.writing .aside {
+  margin-top: 1.5rem;
   padding-top: 1.25rem;
-  padding-bottom: 2rem;
-  border-top: 1px solid var(--stroke-2);
-  color: var(--fg-3);
-  font-size: 13px;
+  border-top: 1px solid var(--rule);
+  color: var(--ink-soft);
+  font-size: 0.98rem;
+}
+
+.writing h2 + p {
+  margin-top: 1.25rem;
+}
+
+/* The envelope the app comes in, on a dark table. */
+.delivery {
+  background-color: var(--band);
+  color: var(--band-ink);
+}
+
+.envelope {
+  padding: 13px;
+  border-radius: 8px;
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--red) 0 20px,
+    var(--card) 20px 32px,
+    var(--blue) 32px 52px,
+    var(--card) 52px 64px
+  );
+  box-shadow: 0 40px 70px -40px rgb(0 0 0 / 0.9);
+}
+
+.envelope-inner {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: 2rem clamp(1.5rem, 4vw, 3.5rem);
+  padding: clamp(1.4rem, 4vw, 3.25rem);
+  border-radius: 3px;
+  background-color: var(--card);
+  background-image: var(--grain);
+  color: var(--ink);
+}
+
+.envelope h2 + p {
+  margin-top: 1.25rem;
+}
+
+/* The fingerprint of the signing key, as the label of a registered letter. */
+.registered {
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 1.5rem;
+  border: 2px solid var(--ink);
+}
+
+.registered b {
+  display: grid;
+  place-items: center;
+  padding: 0 0.9rem;
+  border-right: 2px solid var(--ink);
+  color: var(--red);
+  font: 800 2.5rem/1 var(--display);
+}
+
+.registered span {
+  padding: 0.55rem 0.9rem 0.65rem;
+  font: 500 0.8rem/1.55 var(--mono);
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.registered small {
+  display: block;
+  color: var(--ink-soft);
+  font-size: 0.68rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.registered + p {
+  margin: 1rem 0 0;
+  color: var(--ink-soft);
+  font-size: 0.92rem;
+}
+
+/* The systems to choose from are radio buttons, so they work without a script. */
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: start;
+  gap: 0 1.6rem;
+}
+
+.tabs > input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.tabs > label {
+  padding: 0.35rem 0 0.6rem;
+  border-bottom: 3px solid transparent;
+  color: var(--ink-soft);
+  font: 500 0.75rem/1.4 var(--mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.tabs > label:hover {
+  color: var(--ink);
+}
+
+.tabs > input:checked + label {
+  border-bottom-color: var(--red);
+  color: var(--ink);
+}
+
+.tabs > input:focus-visible + label {
+  outline: 3px solid var(--blue);
+  outline-offset: 3px;
+}
+
+.panel {
+  display: none;
+  flex-basis: 100%;
+  min-width: 0;
+  padding-top: 1.4rem;
+  border-top: 1px solid var(--rule);
+  margin-top: -1px;
+}
+
+#tab-apt:checked ~ #panel-apt,
+#tab-dnf:checked ~ #panel-dnf,
+#tab-appimage:checked ~ #panel-appimage {
+  display: block;
+}
+
+.panel p {
+  font-size: 0.98rem;
+}
+
+.panel p:last-child {
+  margin-bottom: 0;
+}
+
+.commands {
+  position: relative;
+  margin: 0 0 1.1rem;
+  border-radius: 5px;
+  background: var(--code);
+  color: var(--band-ink);
+}
+
+.commands pre {
+  margin: 0;
+  padding: 1.1rem 1.2rem 1.2rem;
+  overflow-x: auto;
+  font: 400 0.84rem/1.8 var(--mono);
+  tab-size: 2;
+}
+
+.commands code {
+  font: inherit;
+}
+
+/* Room for the button above the first line. */
+.js .commands pre {
+  padding-top: 2.7rem;
+}
+
+.commands button {
+  position: absolute;
+  top: 0.6rem;
+  right: 0.6rem;
+  padding: 0.3rem 0.65rem;
+  border: 1px solid rgb(239 232 217 / 0.35);
+  border-radius: 3px;
+  background: var(--code);
+  color: var(--band-ink);
+  font: 500 0.68rem/1.4 var(--mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition:
+    background-color 0.15s,
+    color 0.15s;
+}
+
+.commands button:hover,
+.commands button.done {
+  background: var(--band-ink);
+  color: var(--code);
+}
+
+.delivery .note {
+  max-width: 44rem;
+  margin: 2rem auto 0;
+  color: var(--band-soft);
+  font-size: 0.95rem;
+  text-align: center;
+}
+
+.delivery .note a:hover {
+  color: var(--band-ink);
+}
+
+/* What the letter leaves for later. */
+.postscript {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
+  gap: 1.5rem clamp(1.5rem, 4vw, 4rem);
+  align-items: start;
+}
+
+.postscript .ps {
+  margin: -0.1em 0 0;
+  color: var(--red);
+  font: 800 clamp(4rem, 11vw, 8.5rem) / 0.9 var(--display);
+  letter-spacing: -0.04em;
+}
+
+.postscript ul {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 2.5rem;
+  margin: 1.75rem 0 2rem;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--rule);
+}
+
+.postscript li {
+  padding: 0.8rem 0 0.8rem 1.4rem;
+  border-bottom: 1px solid var(--rule);
+  background: linear-gradient(var(--red), var(--red)) 0 1.45rem / 0.5rem 0.5rem no-repeat;
+}
+
+.postscript p {
+  max-width: 40rem;
+}
+
+/* The sender, on the back of the envelope. */
+.colophon {
+  border-top: 1px solid var(--rule);
+  background-color: var(--paper-deep);
+  background-image: var(--grain);
+}
+
+.colophon .wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 3fr) minmax(0, 5fr);
+  gap: 2rem clamp(1.5rem, 4vw, 4rem);
+  padding-block: clamp(2.5rem, 6vw, 4rem);
+}
+
+.colophon address,
+.colophon ul {
+  margin: 0;
+  padding: 0;
+  font: 400 0.82rem/1.9 var(--mono);
+  font-style: normal;
+  list-style: none;
+}
+
+.colophon a {
+  text-decoration-thickness: 1.5px;
+}
+
+.colophon address b {
+  display: block;
+  margin-bottom: 0.4rem;
+  font: 750 1.2rem/1.2 var(--display);
+}
+
+.colophon .legal {
+  color: var(--ink-soft);
+  font-size: 0.85rem;
+  line-height: 1.6;
+}
+
+.colophon .legal p:last-child {
+  margin: 0;
+}
+
+/* A page of text, such as the privacy policy: one narrow column. */
+.letter {
+  width: min(100% - 2.5rem, 44rem);
+  margin-inline: auto;
+  padding-block: clamp(2rem, 5vw, 4rem) clamp(3.5rem, 8vw, 6rem);
+}
+
+.letter h1 {
+  font-size: clamp(2.5rem, 6.5vw, 4.25rem);
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.025em;
+}
+
+.letter .date {
+  margin: 1.25rem 0 0;
+  color: var(--ink-soft);
+  font: 400 0.82rem var(--mono);
+  letter-spacing: 0.06em;
+}
+
+.letter h2 {
+  margin: 2.75rem 0 0.9rem;
+  font-size: 1.55rem;
+  letter-spacing: -0.01em;
+}
+
+.letter ul {
+  margin: 0 0 1em;
+  padding: 0;
+  list-style: none;
+}
+
+.letter li {
+  margin-bottom: 0.55em;
+  padding-left: 1.4rem;
+  background: linear-gradient(var(--red), var(--red)) 0 0.62em / 0.45rem 0.45rem no-repeat;
+}
+
+.letter .summary {
+  margin-top: 2.25rem;
+  padding: 1.4rem 1.5rem 0.9rem;
+  border: 1.5px solid var(--ink);
+  background-color: var(--card);
+  background-image: var(--grain);
+}
+
+.letter .summary h2 {
+  margin: 0 0 0.9rem;
+  color: var(--red-text);
+  font: 500 0.75rem/1.4 var(--mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+/* A page that does not exist. */
+.lost {
+  padding-block: clamp(3rem, 12vw, 8rem);
+  text-align: center;
+}
+
+.lost .mark {
+  display: inline-block;
+  margin: 0 0 2rem;
+  padding: 0.7rem 1.4rem 0.6rem;
+  border: 4px double var(--red);
+  color: var(--red);
+  font: 800 clamp(1.6rem, 6vw, 3.25rem) / 1.1 var(--display);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  transform: rotate(-4deg);
+}
+
+.lost h1 {
+  margin-bottom: 1rem;
+  font-size: clamp(1.5rem, 4vw, 2.25rem);
+}
+
+@media (max-width: 60rem) {
+  .contents,
+  .writing,
+  .postscript,
+  .envelope-inner {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .contents .intro {
+    position: static;
+  }
+
+  .writing img {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .colophon .wrap {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .colophon .legal {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 46rem) {
+  /* On a narrow screen the stamp sits in the corner, the label to its left, and the words
+     below take the whole width. */
+  .hero {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .hero-text {
+    grid-column: 1 / -1;
+  }
+
+  .postage {
+    grid-row: 1;
+    width: 8.5rem;
+    margin-bottom: 0.9rem;
+  }
+
+  .form li {
+    grid-template-columns: 3rem minmax(0, 1fr);
+  }
+
+  .form h3 {
+    padding-bottom: 0;
+  }
+
+  .form li p {
+    grid-column: 2;
+    padding: 0.4rem 1.1rem 1.15rem 0;
+    border-left: 0;
+  }
+
+  .form dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .form dl div + div {
+    border-top: 1px solid var(--ink);
+    border-left: 0;
+  }
+
+  .postscript ul {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .colophon .wrap {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .envelope {
+    padding: 9px;
+  }
+
+  .registered b {
+    padding: 0 0.65rem;
+    font-size: 2rem;
+  }
+
+  .registered span {
+    padding-inline: 0.7rem;
+    font-size: 0.72rem;
+    letter-spacing: 0;
+  }
+
+  .tabs {
+    gap: 0 1rem;
+  }
+
+  .tabs > label {
+    font-size: 0.68rem;
+    letter-spacing: 0.06em;
+  }
+
+  .compare-frame .handle svg {
+    width: 2.25rem;
+    height: 2.25rem;
+    padding: 0.45rem;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }
