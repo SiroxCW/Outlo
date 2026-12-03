@@ -1,8 +1,8 @@
 # The dnf repository of Outlo Mail. Install it with:
-#   sudo curl -fsSLo /etc/yum.repos.d/outlo.repo https://siroxcw.github.io/Outlo/outlo.repo
+#   sudo curl -fsSLo /etc/yum.repos.d/outlo.repo https://outlo.sirox.dev/outlo.repo
 [outlo]
 name=Outlo Mail
-baseurl=https://siroxcw.github.io/Outlo/rpm/
+baseurl=https://outlo.sirox.dev/rpm/
 enabled=1
 gpgcheck=1
-gpgkey=https://siroxcw.github.io/Outlo/outlo-packages.asc
+gpgkey=https://outlo.sirox.dev/outlo-packages.asc

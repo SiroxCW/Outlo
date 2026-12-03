@@ -16,11 +16,8 @@
       property="og:description"
       content="An open source mail client for the Linux desktop that looks and works like the new Outlook."
     />
-    <meta property="og:url" content="https://siroxcw.github.io/Outlo/" />
-    <meta
-      property="og:image"
-      content="https://siroxcw.github.io/Outlo/screenshots/preview_main.png"
-    />
+    <meta property="og:url" content="https://outlo.sirox.dev/" />
+    <meta property="og:image" content="https://outlo.sirox.dev/screenshots/preview_main.png" />
     <link rel="icon" href="icon.svg" type="image/svg+xml" />
     <link rel="preload" href="fonts/besley.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="style.css" />
@@ -322,9 +319,9 @@
                 <div class="panel" id="panel-apt">
                   <div class="commands">
                     <pre><code>sudo install -d /etc/apt/keyrings
-wget -qO- https://siroxcw.github.io/Outlo/outlo-packages.asc \
+wget -qO- https://outlo.sirox.dev/outlo-packages.asc \
   | sudo tee /etc/apt/keyrings/outlo.asc &gt;/dev/null
-wget -qO- https://siroxcw.github.io/Outlo/outlo.sources \
+wget -qO- https://outlo.sirox.dev/outlo.sources \
   | sudo tee /etc/apt/sources.list.d/outlo.sources &gt;/dev/null
 sudo apt update &amp;&amp; sudo apt install outlo</code></pre>
                   </div>
@@ -337,7 +334,7 @@ sudo apt update &amp;&amp; sudo apt install outlo</code></pre>
                 <div class="panel" id="panel-dnf">
                   <div class="commands">
                     <pre><code>sudo curl -fsSLo /etc/yum.repos.d/outlo.repo \
-  https://siroxcw.github.io/Outlo/outlo.repo
+  https://outlo.sirox.dev/outlo.repo
 sudo dnf install outlo</code></pre>
                   </div>
                   <p>

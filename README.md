@@ -52,15 +52,15 @@ Outlo Mail needs a 64-bit Linux desktop, on x86_64 or ARM64. Its packages are si
 
 ```sh
 sudo install -d /etc/apt/keyrings
-wget -qO- https://siroxcw.github.io/Outlo/outlo-packages.asc | sudo tee /etc/apt/keyrings/outlo.asc >/dev/null
-wget -qO- https://siroxcw.github.io/Outlo/outlo.sources | sudo tee /etc/apt/sources.list.d/outlo.sources >/dev/null
+wget -qO- https://outlo.sirox.dev/outlo-packages.asc | sudo tee /etc/apt/keyrings/outlo.asc >/dev/null
+wget -qO- https://outlo.sirox.dev/outlo.sources | sudo tee /etc/apt/sources.list.d/outlo.sources >/dev/null
 sudo apt update && sudo apt install outlo
 ```
 
 **Fedora**
 
 ```sh
-sudo curl -fsSLo /etc/yum.repos.d/outlo.repo https://siroxcw.github.io/Outlo/outlo.repo
+sudo curl -fsSLo /etc/yum.repos.d/outlo.repo https://outlo.sirox.dev/outlo.repo
 sudo dnf install outlo
 ```
 
