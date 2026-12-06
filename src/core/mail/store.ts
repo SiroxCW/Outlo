@@ -782,7 +782,7 @@ export class MailStore {
   // messages they answer or forward. Returns how many texts went.
   dropTextsBefore(before: number): number {
     const messages = `SELECT m.id FROM messages m JOIN accounts a ON a.id = m.account_id
-       WHERE a.provider = 'graph' AND m.remote_id IS NOT NULL AND m.is_draft = 0
+       WHERE a.provider IN ('graph', 'imap') AND m.remote_id IS NOT NULL AND m.is_draft = 0
          AND m.received_at < ?
          AND NOT EXISTS (SELECT 1 FROM drafts d WHERE d.message_id = m.id OR d.source_id = m.id)`;
     return this.transaction(() => {
@@ -1205,6 +1205,10 @@ export class MailStore {
         );
       }
     });
+  }
+
+  setMessageRemoteId(messageId: number, remoteId: string | null): void {
+    this.sql('UPDATE messages SET remote_id = ? WHERE id = ?').run(remoteId, messageId);
   }
 
   // Reads a folder from the start again, when it is not certain what the provider has there.
@@ -2463,6 +2467,22 @@ export class MailStore {
       }));
   }
 
+  // Known messages of a folder with their read/flag state, for IMAP UID and flag diffing.
+  listFolderMessageStates(
+    folderId: number,
+  ): { remoteId: string; isRead: boolean; isFlagged: boolean }[] {
+    return this.sql(
+      `SELECT remote_id, is_read, is_flagged FROM messages
+       WHERE folder_id = ? AND remote_id IS NOT NULL`,
+    )
+      .all(folderId)
+      .map((row) => ({
+        remoteId: row.remote_id as string,
+        isRead: row.is_read === 1,
+        isFlagged: row.is_flagged === 1,
+      }));
+  }
+
   // Makes the local folders of an account match the list. Returns whether anything changed.
   saveRemoteFolders(accountId: number, folders: RemoteFolder[]): boolean {
     return this.transaction(() => {
@@ -2748,5 +2768,13 @@ export class MailStore {
         if (attachment.content) keep.run(Number(result.lastInsertRowid), attachment.content);
       }
     });
+  }
+
+  setPreviewIfEmpty(messageId: number, preview: string): void {
+    if (!preview) return;
+    this.sql("UPDATE messages SET preview = ? WHERE id = ? AND preview = ''").run(
+      preview,
+      messageId,
+    );
   }
 }

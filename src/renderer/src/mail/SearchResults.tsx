@@ -26,11 +26,12 @@ const useStyles = makeStyles({
 interface SearchResultsProps {
   query: string;
   selectedId: number | undefined;
+  showAvatars?: boolean;
   onSelect(message: MessageSummary): void;
 }
 
 // The message list while the user searches: matches from all accounts, newest first.
-export function SearchResults({ query, selectedId, onSelect }: SearchResultsProps) {
+export function SearchResults({ query, selectedId, showAvatars, onSelect }: SearchResultsProps) {
   const styles = useStyles();
   const [results, setResults] = useState<MessageSummary[]>();
   const now = new Date();
@@ -59,6 +60,7 @@ export function SearchResults({ query, selectedId, onSelect }: SearchResultsProp
             message={message}
             selected={message.id === selectedId}
             showRecipient={false}
+            showAvatar={showAvatars}
             now={now}
             onSelect={onSelect}
           />

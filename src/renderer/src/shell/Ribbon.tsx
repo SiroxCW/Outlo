@@ -33,6 +33,7 @@ import {
   MailReadRegular,
   MailUnreadRegular,
   NavigationRegular,
+  PersonCircleRegular,
   PinRegular,
   PrintRegular,
   ShieldCheckmarkRegular,
@@ -124,6 +125,8 @@ interface RibbonProps {
   onDemo(demo: boolean): void;
   conversations: boolean;
   onConversations(on: boolean): void;
+  avatars: boolean;
+  onAvatars(on: boolean): void;
   // Set while a draft is open. The Insert tab is there only then, as in Outlook.
   compose: ComposeActions | undefined;
   // Opens the signature settings, starting with the account.
@@ -487,15 +490,26 @@ export function Ribbon(props: RibbonProps) {
       {tab === 'view' && (
         <div className={styles.ribbon}>
           <Group label={t('ribbon.layout')}>
-            <ToggleButton
-              size="small"
-              appearance="subtle"
-              icon={<ChatMultipleRegular />}
-              checked={props.conversations}
-              onClick={() => props.onConversations(!props.conversations)}
-            >
-              {t('ribbon.conversations')}
-            </ToggleButton>
+            <div className={styles.column}>
+              <ToggleButton
+                size="small"
+                appearance="subtle"
+                icon={<ChatMultipleRegular />}
+                checked={props.conversations}
+                onClick={() => props.onConversations(!props.conversations)}
+              >
+                {t('ribbon.conversations')}
+              </ToggleButton>
+              <ToggleButton
+                size="small"
+                appearance="subtle"
+                icon={<PersonCircleRegular />}
+                checked={props.avatars}
+                onClick={() => props.onAvatars(!props.avatars)}
+              >
+                {t('settings.avatars')}
+              </ToggleButton>
+            </div>
           </Group>
           <Group label={t('ribbon.theme')}>
             {THEME_CHOICES.map((choice) => (

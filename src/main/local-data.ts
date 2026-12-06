@@ -3,6 +3,7 @@ import { createLog } from '@shared/log';
 import { deleteOpenedAttachments } from './attachments';
 import { resetCore } from './core-process';
 import { deleteLogs } from './logging';
+import { forgetAllImapAccounts } from './imap/accounts';
 import { forgetAllMicrosoftSignIns } from './microsoft/sign-in';
 import { forgetAllWebAccounts } from './web-accounts';
 import { deleteStartSettings } from './window-settings';
@@ -19,6 +20,7 @@ export async function deleteAllLocalData(): Promise<void> {
     await resetCore(async () => {
       await forgetAllWebAccounts();
       forgetAllMicrosoftSignIns();
+      forgetAllImapAccounts();
       deleteOpenedAttachments();
       deleteStartSettings();
       // What the app's own pages stored, and the caches.

@@ -17,6 +17,7 @@ import {
   ChatMultipleRegular,
   DeleteRegular,
   DocumentTextRegular,
+  PersonCircleRegular,
   SettingsRegular,
   SignatureRegular,
   Speaker2Regular,
@@ -42,6 +43,8 @@ interface SettingsMenuProps {
   onDemo(demo: boolean): void;
   conversations: boolean;
   onConversations(on: boolean): void;
+  avatars: boolean;
+  onAvatars(on: boolean): void;
   // Seconds a sent message waits, so it can be taken back.
   undoSend: number;
   onUndoSend(seconds: number): void;
@@ -98,6 +101,7 @@ export function SettingsMenu(props: SettingsMenuProps) {
     window: props.titleBar === 'native' ? ['native'] : [],
     session: props.demo ? ['demo'] : [],
     list: props.conversations ? ['conversations'] : [],
+    avatars: props.avatars ? ['on'] : [],
   };
   return (
     <Menu
@@ -108,6 +112,7 @@ export function SettingsMenu(props: SettingsMenuProps) {
         if (name === 'window') props.onTitleBar(on ? 'native' : 'custom');
         if (name === 'session') props.onDemo(on);
         if (name === 'list') props.onConversations(on);
+        if (name === 'avatars') props.onAvatars(on);
         if (name === 'undo') props.onUndoSend(Number(checkedItems[0]));
         if (name === 'notify') props.onNotify(checkedItems[0] as NotifyChoice);
         if (name === 'sound') props.onNotifySound(on);
@@ -191,6 +196,9 @@ export function SettingsMenu(props: SettingsMenuProps) {
           <MenuDivider />
           <MenuItemCheckbox name="list" value="conversations" icon={<ChatMultipleRegular />}>
             {t('ribbon.conversations')}
+          </MenuItemCheckbox>
+          <MenuItemCheckbox name="avatars" value="on" icon={<PersonCircleRegular />}>
+            {t('settings.avatars')}
           </MenuItemCheckbox>
           <MenuItemCheckbox name="window" value="native" icon={<WindowRegular />}>
             {t('ribbon.systemTitleBar')}

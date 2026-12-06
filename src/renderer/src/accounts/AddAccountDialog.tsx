@@ -7,17 +7,31 @@ import {
   DialogSurface,
   DialogTitle,
   Input,
+  Label,
   makeStyles,
   MessageBar,
   MessageBarBody,
   Radio,
   RadioGroup,
+  Select,
   Spinner,
   tokens,
 } from '@fluentui/react-components';
-import { useRef, useState } from 'react';
-import type { Account, AddAccountResult, WebAccountKind } from '@shared/api';
-import { guessWebAccountKind } from '@shared/accounts';
+import { useEffect, useRef, useState } from 'react';
+import type {
+  Account,
+  AddAccountResult,
+  AutoconfigResult,
+  MailSecurity,
+  WebAccountKind,
+} from '@shared/api';
+import {
+  defaultImapPort,
+  defaultSmtpPort,
+  emailDomain,
+  guessImapConfig,
+  guessWebAccountKind,
+} from '@shared/accounts';
 import { t } from '../i18n';
 
 const useStyles = makeStyles({
@@ -28,13 +42,35 @@ const useStyles = makeStyles({
   problem: { color: tokens.colorPaletteRedForeground1 },
   mode: { display: 'block', fontWeight: tokens.fontWeightSemibold },
   modeText: { display: 'block', color: tokens.colorNeutralForeground3 },
+  row: { display: 'flex', gap: tokens.spacingHorizontalS },
+  field: { display: 'flex', flexDirection: 'column', gap: '4px', flexGrow: 1, minWidth: 0 },
+  portField: { display: 'flex', flexDirection: 'column', gap: '4px', width: '84px', flexShrink: 0 },
+  securityField: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '4px',
+    width: '124px',
+    flexShrink: 0,
+  },
+  serverHeader: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: tokens.spacingHorizontalS,
+  },
+  sectionLabel: { fontSize: tokens.fontSizeBase200, fontWeight: tokens.fontWeightSemibold },
+  statusRow: { display: 'flex', alignItems: 'center', gap: tokens.spacingHorizontalS },
 });
 
-type Mode = 'full' | 'web';
+type Mode = 'full' | 'web' | 'other';
 type Step =
   | { kind: 'choose'; problem?: string }
   | { kind: 'waiting' }
+  | { kind: 'checkingImap' }
   | Exclude<AddAccountResult, { status: 'added' }>;
+
+type ImapField =
+  'username' | 'imapHost' | 'imapPort' | 'imapSecurity' | 'smtpHost' | 'smtpPort' | 'smtpSecurity';
 
 interface AddAccountDialogProps {
   secureStorage: boolean;
@@ -43,6 +79,8 @@ interface AddAccountDialogProps {
   onAdded(accountId: number): void;
   onClose(): void;
 }
+
+const VALID_EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
 export function AddAccountDialog(props: AddAccountDialogProps) {
   const { secureStorage, replaces, onAdded, onClose } = props;
@@ -55,6 +93,97 @@ export function AddAccountDialog(props: AddAccountDialogProps) {
   const [copied, setCopied] = useState(false);
   const address = useRef<HTMLInputElement>(null);
   const accountKind = chosenKind ?? guessWebAccountKind(email);
+
+  // Other (IMAP/SMTP) fields.
+  const [displayName, setDisplayName] = useState('');
+  const [password, setPassword] = useState('');
+  const [username, setUsername] = useState('');
+  const [imapHost, setImapHost] = useState('');
+  const [imapPort, setImapPort] = useState('993');
+  const [imapSecurity, setImapSecurity] = useState<MailSecurity>('ssl');
+  const [smtpHost, setSmtpHost] = useState('');
+  const [smtpPort, setSmtpPort] = useState('465');
+  const [smtpSecurity, setSmtpSecurity] = useState<MailSecurity>('ssl');
+  const [discovering, setDiscovering] = useState(false);
+  const [discoveryState, setDiscoveryState] = useState<'none' | 'found' | 'guess'>('none');
+  const [redetectNonce, setRedetectNonce] = useState(0);
+  const touched = useRef<Set<ImapField>>(new Set());
+  const lastDomain = useRef('');
+
+  const applyAutoconfig = (result: AutoconfigResult, force: boolean) => {
+    const canSet = (field: ImapField) => force || !touched.current.has(field);
+    if (canSet('username')) setUsername(result.username);
+    if (canSet('imapHost')) setImapHost(result.imapHost);
+    if (canSet('imapPort')) setImapPort(String(result.imapPort));
+    if (canSet('imapSecurity')) setImapSecurity(result.imapSecurity);
+    if (canSet('smtpHost')) setSmtpHost(result.smtpHost);
+    if (canSet('smtpPort')) setSmtpPort(String(result.smtpPort));
+    if (canSet('smtpSecurity')) setSmtpSecurity(result.smtpSecurity);
+    setDiscoveryState(result.found ? 'found' : 'guess');
+  };
+
+  useEffect(() => {
+    if (mode !== 'other') return;
+    const trimmed = email.trim();
+    if (!VALID_EMAIL.test(trimmed)) return;
+
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      setDiscovering(true);
+      void window.outlo.accounts
+        .discoverImap(trimmed)
+        .then((result) => {
+          if (cancelled) return;
+          applyAutoconfig(result, false);
+        })
+        .catch(() => {
+          // Keep the synchronous guess if lookup fails.
+        })
+        .finally(() => {
+          if (!cancelled) setDiscovering(false);
+        });
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [email, mode, redetectNonce]);
+
+  const handleEmailChange = (value: string) => {
+    setEmail(value);
+    if (mode !== 'other') return;
+    const trimmed = value.trim();
+    if (!VALID_EMAIL.test(trimmed)) {
+      setDiscovering(false);
+      setDiscoveryState('none');
+      return;
+    }
+    const domain = emailDomain(trimmed);
+    if (domain !== lastDomain.current) {
+      lastDomain.current = domain;
+      for (const field of [
+        'username',
+        'imapHost',
+        'imapPort',
+        'imapSecurity',
+        'smtpHost',
+        'smtpPort',
+        'smtpSecurity',
+      ] as ImapField[]) {
+        touched.current.delete(field);
+      }
+      applyAutoconfig(guessImapConfig(trimmed), false);
+    }
+    setDiscovering(true);
+  };
+
+  const redetect = () => {
+    const trimmed = email.trim();
+    if (!VALID_EMAIL.test(trimmed)) return;
+    touched.current.clear();
+    setRedetectNonce((n) => n + 1);
+  };
 
   const signIn = async () => {
     setStep({ kind: 'waiting' });
@@ -73,6 +202,51 @@ export function AddAccountDialog(props: AddAccountDialogProps) {
     else if (result.status === 'failed') setStep({ kind: 'choose', problem: result.message });
   };
 
+  const addImap = async () => {
+    setStep({ kind: 'checkingImap' });
+    const result = await window.outlo.accounts.addImap({
+      email: email.trim(),
+      displayName: displayName.trim() || email.trim(),
+      username: username.trim() || email.trim(),
+      password,
+      imapHost: imapHost.trim(),
+      imapPort: Number(imapPort),
+      imapSecurity,
+      smtpHost: smtpHost.trim(),
+      smtpPort: Number(smtpPort),
+      smtpSecurity,
+    });
+    if (result.status === 'added') {
+      onAdded(result.accountId);
+    } else if (result.status === 'cancelled') {
+      setStep({ kind: 'choose' });
+    } else if (result.status === 'failed') {
+      // Keep the entered fields so the user can fix the password or server settings.
+      setStep({ kind: 'choose', problem: result.message });
+    }
+  };
+
+  const handleImapSecurityChange = (security: MailSecurity) => {
+    touched.current.add('imapSecurity');
+    setImapSecurity(security);
+    if (!touched.current.has('imapPort') || imapPort === '993' || imapPort === '143') {
+      setImapPort(String(defaultImapPort(security)));
+    }
+  };
+
+  const handleSmtpSecurityChange = (security: MailSecurity) => {
+    touched.current.add('smtpSecurity');
+    setSmtpSecurity(security);
+    if (
+      !touched.current.has('smtpPort') ||
+      smtpPort === '465' ||
+      smtpPort === '587' ||
+      smtpPort === '25'
+    ) {
+      setSmtpPort(String(defaultSmtpPort(security)));
+    }
+  };
+
   // An account that was just blocked belongs to an organization.
   const offerWeb = () => {
     setMode('web');
@@ -81,7 +255,9 @@ export function AddAccountDialog(props: AddAccountDialogProps) {
   };
 
   const close = () => {
-    if ('kind' in step && step.kind === 'waiting') window.outlo.accounts.cancelAdd();
+    if ('kind' in step && (step.kind === 'waiting' || step.kind === 'checkingImap')) {
+      window.outlo.accounts.cancelAdd();
+    }
     onClose();
   };
 
@@ -93,6 +269,8 @@ export function AddAccountDialog(props: AddAccountDialogProps) {
 
   const choosing = 'kind' in step && step.kind === 'choose';
   const waiting = 'kind' in step && step.kind === 'waiting';
+  const checkingImap = 'kind' in step && step.kind === 'checkingImap';
+  const busy = waiting || checkingImap;
   const blocked = 'status' in step && step.status === 'blocked';
   const failed = 'status' in step && step.status === 'failed';
   const title = waiting
@@ -109,6 +287,14 @@ export function AddAccountDialog(props: AddAccountDialogProps) {
     </>
   );
 
+  const canSubmitImap =
+    VALID_EMAIL.test(email.trim()) &&
+    password.length > 0 &&
+    imapHost.trim() !== '' &&
+    Number(imapPort) > 0 &&
+    smtpHost.trim() !== '' &&
+    Number(smtpPort) > 0;
+
   return (
     <Dialog open modalType="modal" onOpenChange={(_event, data) => !data.open && close()}>
       <DialogSurface>
@@ -117,9 +303,16 @@ export function AddAccountDialog(props: AddAccountDialogProps) {
           <DialogContent className={styles.content}>
             {/* Every kind of Microsoft account can be used either way. The user decides. */}
             {choosing && !replaces && (
-              <RadioGroup value={mode} onChange={(_event, data) => setMode(data.value as Mode)}>
+              <RadioGroup
+                value={mode}
+                onChange={(_event, data) => {
+                  setMode(data.value as Mode);
+                  setStep({ kind: 'choose' });
+                }}
+              >
                 <Radio value="full" label={option(t('add.modeFull'), t('add.modeFullText'))} />
                 <Radio value="web" label={option(t('add.modeWeb'), t('add.modeWebText'))} />
+                <Radio value="other" label={option(t('add.modeOther'), t('add.modeOtherText'))} />
               </RadioGroup>
             )}
             {choosing && mode === 'full' && (
@@ -156,8 +349,165 @@ export function AddAccountDialog(props: AddAccountDialogProps) {
                 {step.problem && <span className={styles.problem}>{step.problem}</span>}
               </>
             )}
-            {choosing && <span className={styles.muted}>{t('add.others')}</span>}
+            {choosing && mode === 'other' && (
+              <>
+                <Input
+                  className={styles.address}
+                  type="email"
+                  placeholder={t('add.imapEmail')}
+                  aria-label={t('add.imapEmail')}
+                  value={email}
+                  onChange={(_event, data) => handleEmailChange(data.value)}
+                />
+                <div className={styles.row}>
+                  <div className={styles.field}>
+                    <Input
+                      placeholder={t('add.imapName')}
+                      aria-label={t('add.imapName')}
+                      value={displayName}
+                      onChange={(_event, data) => setDisplayName(data.value)}
+                    />
+                  </div>
+                  <div className={styles.field}>
+                    <Input
+                      type="password"
+                      placeholder={t('add.imapPassword')}
+                      aria-label={t('add.imapPassword')}
+                      value={password}
+                      onChange={(_event, data) => setPassword(data.value)}
+                      onKeyDown={(event) =>
+                        event.key === 'Enter' && canSubmitImap && void addImap()
+                      }
+                    />
+                  </div>
+                </div>
+                {discovering && (
+                  <div className={styles.statusRow}>
+                    <Spinner size="extra-tiny" />
+                    <span className={styles.muted}>{t('add.imapDiscovering')}</span>
+                  </div>
+                )}
+                {!discovering && discoveryState === 'found' && (
+                  <div className={styles.serverHeader}>
+                    <span className={styles.muted}>{t('add.imapDiscovered')}</span>
+                    <Button size="small" appearance="subtle" onClick={redetect}>
+                      {t('add.imapRedetect')}
+                    </Button>
+                  </div>
+                )}
+                {!discovering && discoveryState === 'guess' && (
+                  <div className={styles.serverHeader}>
+                    <span className={styles.muted}>{t('add.imapGuessed')}</span>
+                    <Button size="small" appearance="subtle" onClick={redetect}>
+                      {t('add.imapRedetect')}
+                    </Button>
+                  </div>
+                )}
+                <div className={styles.field}>
+                  <Label className={styles.sectionLabel} htmlFor="imap-username">
+                    {t('add.imapUsername')}
+                  </Label>
+                  <Input
+                    id="imap-username"
+                    value={username}
+                    onChange={(_event, data) => {
+                      touched.current.add('username');
+                      setUsername(data.value);
+                    }}
+                  />
+                </div>
+                <div className={styles.field}>
+                  <span className={styles.sectionLabel}>{t('add.imapIncoming')}</span>
+                  <div className={styles.row}>
+                    <div className={styles.field}>
+                      <Input
+                        placeholder={t('add.imapHost')}
+                        aria-label={`${t('add.imapIncoming')} ${t('add.imapHost')}`}
+                        value={imapHost}
+                        onChange={(_event, data) => {
+                          touched.current.add('imapHost');
+                          setImapHost(data.value);
+                        }}
+                      />
+                    </div>
+                    <div className={styles.portField}>
+                      <Input
+                        type="number"
+                        placeholder={t('add.imapPort')}
+                        aria-label={`${t('add.imapIncoming')} ${t('add.imapPort')}`}
+                        value={imapPort}
+                        onChange={(_event, data) => {
+                          touched.current.add('imapPort');
+                          setImapPort(data.value);
+                        }}
+                      />
+                    </div>
+                    <div className={styles.securityField}>
+                      <Select
+                        aria-label={`${t('add.imapIncoming')} ${t('add.imapSecurity')}`}
+                        value={imapSecurity}
+                        onChange={(_event, data) =>
+                          handleImapSecurityChange(data.value as MailSecurity)
+                        }
+                      >
+                        <option value="ssl">{t('add.securitySsl')}</option>
+                        <option value="starttls">{t('add.securityStarttls')}</option>
+                        <option value="none">{t('add.securityNone')}</option>
+                      </Select>
+                    </div>
+                  </div>
+                </div>
+                <div className={styles.field}>
+                  <span className={styles.sectionLabel}>{t('add.imapOutgoing')}</span>
+                  <div className={styles.row}>
+                    <div className={styles.field}>
+                      <Input
+                        placeholder={t('add.imapHost')}
+                        aria-label={`${t('add.imapOutgoing')} ${t('add.imapHost')}`}
+                        value={smtpHost}
+                        onChange={(_event, data) => {
+                          touched.current.add('smtpHost');
+                          setSmtpHost(data.value);
+                        }}
+                      />
+                    </div>
+                    <div className={styles.portField}>
+                      <Input
+                        type="number"
+                        placeholder={t('add.imapPort')}
+                        aria-label={`${t('add.imapOutgoing')} ${t('add.imapPort')}`}
+                        value={smtpPort}
+                        onChange={(_event, data) => {
+                          touched.current.add('smtpPort');
+                          setSmtpPort(data.value);
+                        }}
+                      />
+                    </div>
+                    <div className={styles.securityField}>
+                      <Select
+                        aria-label={`${t('add.imapOutgoing')} ${t('add.imapSecurity')}`}
+                        value={smtpSecurity}
+                        onChange={(_event, data) =>
+                          handleSmtpSecurityChange(data.value as MailSecurity)
+                        }
+                      >
+                        <option value="ssl">{t('add.securitySsl')}</option>
+                        <option value="starttls">{t('add.securityStarttls')}</option>
+                        <option value="none">{t('add.securityNone')}</option>
+                      </Select>
+                    </div>
+                  </div>
+                </div>
+                {!secureStorage && (
+                  <MessageBar intent="warning">
+                    <MessageBarBody>{t('add.noKeyring')}</MessageBarBody>
+                  </MessageBar>
+                )}
+                {step.problem && <span className={styles.problem}>{step.problem}</span>}
+              </>
+            )}
             {waiting && <Spinner labelPosition="after" label={t('add.waiting')} />}
+            {checkingImap && <Spinner labelPosition="after" label={t('add.imapChecking')} />}
             {blocked && (
               <>
                 <span>{t('add.blocked')}</span>
@@ -189,6 +539,11 @@ export function AddAccountDialog(props: AddAccountDialogProps) {
                 {t('add.webAdd')}
               </Button>
             )}
+            {choosing && mode === 'other' && (
+              <Button appearance="primary" disabled={!canSubmitImap} onClick={() => void addImap()}>
+                {t('add.webAdd')}
+              </Button>
+            )}
             {blocked && !replaces && (
               <Button appearance="primary" onClick={offerWeb}>
                 {t('add.useWeb')}
@@ -204,7 +559,7 @@ export function AddAccountDialog(props: AddAccountDialogProps) {
                 {t('add.retry')}
               </Button>
             )}
-            <Button onClick={close}>{waiting ? t('action.cancel') : t('action.close')}</Button>
+            <Button onClick={close}>{busy ? t('action.cancel') : t('action.close')}</Button>
           </DialogActions>
         </DialogBody>
       </DialogSurface>

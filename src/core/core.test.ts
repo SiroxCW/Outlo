@@ -872,6 +872,7 @@ describe('mail sync', () => {
           ? { status: 'ok', accessToken: 'secret-token', expiresAt: Date.now() + 3_600_000 }
           : ({ status: tokenStatus } as TokenResult);
       },
+      'auth.getImapConfig': () => ({ status: 'signInNeeded' as const }),
     }).connect(serviceSide);
     core.connectServices(serviceCoreSide);
 
@@ -1119,6 +1120,7 @@ describe('message texts and attachments', () => {
         accessToken: 't',
         expiresAt: Date.now() + 3_600_000,
       }),
+      'auth.getImapConfig': () => ({ status: 'signInNeeded' as const }),
     }).connect(serviceSide);
     core.connectServices(serviceCoreSide);
 

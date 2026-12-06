@@ -12,6 +12,7 @@ import {
   COMPOSE_FORMAT_SETTING,
   DEFAULT_OFFLINE,
   DEFAULT_UNDO_SEND,
+  LIST_AVATARS_SETTING,
   NOTIFY_CHOICES,
   NOTIFY_SETTING,
   NOTIFY_SOUND_SETTING,
@@ -454,6 +455,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
   const offline = OFFLINE_CHOICES.includes(savedOffline) ? savedOffline : DEFAULT_OFFLINE;
   const composePlain = settings.get(COMPOSE_FORMAT_SETTING, 'html') === 'text';
   const readPlain = settings.get(READ_PLAIN_SETTING, 'off') === 'on';
+  const showAvatars = settings.get(LIST_AVATARS_SETTING, 'off') === 'on';
   useNewMailNotices(notify, notifySound);
   // A click on a notice opens its message in its folder, or the inbox of its account. All
   // inboxes stay open when they are, as new mail shows there too. A notice of Outlook on the
@@ -614,6 +616,8 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
               onDemo={setDemo}
               conversations={conversations}
               onConversations={setConversations}
+              avatars={showAvatars}
+              onAvatars={(on) => settings.set(LIST_AVATARS_SETTING, on ? 'on' : 'off')}
               undoSend={undoSend}
               onUndoSend={(seconds) => settings.set(UNDO_SEND_SETTING, String(seconds))}
               notify={notify}
@@ -660,6 +664,8 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
                   onDemo={setDemo}
                   conversations={conversations}
                   onConversations={setConversations}
+                  avatars={showAvatars}
+                  onAvatars={(on) => settings.set(LIST_AVATARS_SETTING, on ? 'on' : 'off')}
                   compose={compose}
                   onSignatures={(accountId) => setSignaturesFor({ accountId })}
                   moveOpen={moveOpen}
@@ -761,6 +767,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
                           <SearchResults
                             query={search}
                             selectedId={selectedId}
+                            showAvatars={showAvatars}
                             onSelect={(selected) => setSelection({ id: selected.id, child: false })}
                           />
                         ) : (
@@ -775,6 +782,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
                             state={state}
                             selectedId={selectedId}
                             selectedChild={selection?.child === true}
+                            showAvatars={showAvatars}
                             onFilter={setInboxFilter}
                             onView={changeView}
                             onSelect={(selected, child) => setSelection({ id: selected.id, child })}

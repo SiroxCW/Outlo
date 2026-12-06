@@ -6,6 +6,7 @@ import { handleAttachmentRequests } from './attachments';
 import { startCore } from './core-process';
 import { startLogging, watchContents } from './logging';
 import { installMenu } from './menu';
+import { getImapConfig } from './imap/accounts';
 import { getMicrosoftToken } from './microsoft/sign-in';
 import { handleNotificationRequests } from './notifications';
 import { handlePrintRequests } from './printing';
@@ -61,6 +62,7 @@ void app.whenReady().then(() => {
     demo: app.commandLine.hasSwitch('demo') || readDemoSession(),
     services: {
       'auth.getToken': ({ remoteId, forceRefresh }) => getMicrosoftToken(remoteId, forceRefresh),
+      'auth.getImapConfig': ({ remoteId }) => getImapConfig(remoteId),
     },
   });
   handleWindowRequests();

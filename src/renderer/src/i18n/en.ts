@@ -43,6 +43,7 @@ export const en = {
   'ribbon.systemTitleBar': 'System title bar',
   'ribbon.layout': 'Layout',
   'ribbon.conversations': 'Group into conversations',
+  'settings.avatars': 'Show profile pictures',
 
   'folders.allInboxes': 'All inboxes',
   'folders.favorites': 'Favorites',
@@ -127,6 +128,9 @@ export const en = {
   'add.modeWeb': 'Web mode',
   'add.modeWebText':
     'Outlo Mail shows Outlook on the web for this account. It needs no permission to your mailbox, keeps none of your mail and also works when your company or school blocks the full app.',
+  'add.modeOther': 'Other (IMAP)',
+  'add.modeOtherText':
+    'Connect an IMAP and SMTP account. More sign-in options such as Gmail will follow.',
   'add.fullHint': 'The sign-in opens in your web browser. Outlo Mail never sees your password.',
   'add.webHint': 'You sign in inside the app, on the page of Microsoft.',
   'add.webLimits':
@@ -134,7 +138,24 @@ export const en = {
   'add.kindWork': 'Work or school account',
   'add.kindPersonal': 'Personal account',
   'add.webOffer': 'Until then you can use the account in web mode.',
-  'add.others': 'Gmail and other providers follow in a later version.',
+  'add.imapEmail': 'Email address',
+  'add.imapName': 'Your name (optional)',
+  'add.imapPassword': 'Password or app password',
+  'add.imapUsername': 'Username',
+  'add.imapDiscovering': 'Looking up mail server settings...',
+  'add.imapDiscovered': 'Mail server settings filled in automatically. You can adjust them below.',
+  'add.imapGuessed':
+    'Could not auto-detect settings for this domain. Check the server settings below.',
+  'add.imapIncoming': 'Incoming (IMAP)',
+  'add.imapOutgoing': 'Outgoing (SMTP)',
+  'add.imapHost': 'Server host',
+  'add.imapPort': 'Port',
+  'add.imapSecurity': 'Security',
+  'add.securitySsl': 'SSL/TLS',
+  'add.securityStarttls': 'STARTTLS',
+  'add.securityNone': 'None',
+  'add.imapRedetect': 'Detect again',
+  'add.imapChecking': 'Connecting and verifying IMAP and SMTP settings...',
   'add.noKeyring':
     'No keyring was found on this system. Your sign-in is stored on this computer with weak protection only.',
   'add.waitingTitle': 'Continue in your browser',

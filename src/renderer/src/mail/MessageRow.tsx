@@ -1,4 +1,4 @@
-import { makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
+import { Avatar, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import {
   AttachRegular,
   ChevronDownRegular,
@@ -15,6 +15,7 @@ import type { ListEntry, MessageSummary } from '@shared/api';
 import { t } from '../i18n';
 import { CategoryTags } from './categories';
 import { formatAddresses, formatListTime } from './format';
+import { useSenderAvatar } from './senderAvatars';
 
 // The buttons a row shows while the mouse is on it, as in Outlook. They act on that row only.
 export type QuickAction = 'delete' | 'read' | 'unread' | 'flag' | 'unflag';
@@ -40,8 +41,9 @@ const useStyles = makeStyles({
     height: `${MESSAGE_ROW_HEIGHT}px`,
     boxSizing: 'border-box',
     display: 'flex',
-    flexDirection: 'column',
-    justifyContent: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: '10px',
     padding: '0 12px 0 36px',
     position: 'relative',
     borderBottom: `1px solid ${tokens.colorNeutralStroke3}`,
@@ -52,6 +54,18 @@ const useStyles = makeStyles({
     ':hover': { backgroundColor: tokens.colorNeutralBackground1Hover },
     [`:hover .${QUICK}`]: { display: 'flex' },
     [`:hover .${MARKS}`]: { display: 'none' },
+  },
+  body: {
+    flexGrow: 1,
+    minWidth: 0,
+    display: 'flex',
+    flexDirection: 'column',
+    justifyContent: 'center',
+  },
+  avatar: { flexShrink: 0 },
+  logoAvatar: {
+    backgroundColor: '#ffffff',
+    '& .fui-Avatar__image': { objectFit: 'contain' },
   },
   child: { height: `${CHILD_ROW_HEIGHT}px`, paddingLeft: '52px' },
   selected: {
@@ -201,6 +215,7 @@ interface MessageRowProps {
   selected: boolean;
   // Sent mail shows who it went to, everything else who it came from.
   showRecipient: boolean;
+  showAvatar?: boolean;
   now: Date;
   onSelect(message: ListEntry, event: MouseEvent): void;
   events?: RowEvents;
@@ -212,13 +227,20 @@ interface MessageRowProps {
 export const MessageRow = memo(function MessageRow(props: MessageRowProps) {
   const styles = useStyles();
   const { message, selected } = props;
+  const avatarAddress = message
+    ? (props.showRecipient ? message.to[0]?.address : message.conversation?.senders[0]?.address) ||
+      message.from.address
+    : '';
+  const avatarUrl = useSenderAvatar(avatarAddress, Boolean(message && props.showAvatar));
 
   // The row is on screen before its page has arrived from the core.
   if (!message) {
     return (
       <div className={styles.root} aria-hidden>
-        <div className={styles.placeholder} style={{ width: '40%' }} />
-        <div className={styles.placeholder} style={{ width: '75%' }} />
+        <div className={styles.body}>
+          <div className={styles.placeholder} style={{ width: '40%' }} />
+          <div className={styles.placeholder} style={{ width: '75%' }} />
+        </div>
       </div>
     );
   }
@@ -235,6 +257,10 @@ export const MessageRow = memo(function MessageRow(props: MessageRowProps) {
     : conversation
       ? conversation.senders.map((sender) => sender.name || sender.address).join('; ')
       : message.from.name;
+  const avatarPerson = props.showRecipient
+    ? message.to[0]?.name || message.to[0]?.address
+    : conversation?.senders[0]?.name || conversation?.senders[0]?.address;
+  const avatarName = avatarPerson || message.from.name || message.from.address;
   const expandable = conversation !== undefined && conversation.size > 1 && props.onToggle;
   return (
     <div
@@ -259,38 +285,50 @@ export const MessageRow = memo(function MessageRow(props: MessageRowProps) {
           {props.expanded ? <ChevronDownRegular /> : <ChevronRightRegular />}
         </button>
       )}
-      <div className={styles.line}>
-        <span className={mergeClasses(styles.sender, styles.ellipsis, unread && styles.unread)}>
-          {draft && <span className={styles.draft}>{t('list.draft')} </span>}
-          {person || message.from.address}
-        </span>
-        <span className={mergeClasses(MARKS, styles.icons)}>
-          {message.importance === 'high' && <ImportantFilled className={styles.important} />}
-          {files && <AttachRegular />}
-          {flagged && <FlagFilled className={styles.flag} />}
-        </span>
-        {props.events && <QuickActions events={props.events} unread={unread} flagged={flagged} />}
-      </div>
-      <div className={styles.line}>
-        <span
-          className={mergeClasses(
-            styles.subject,
-            styles.ellipsis,
-            unread && styles.unread,
-            unread && styles.unreadSubject,
-          )}
-        >
-          {message.subject || t('reading.noSubject')}
-        </span>
-        <span className={mergeClasses(styles.time, unread && styles.unread)}>
-          {formatListTime(message.receivedAt, props.now)}
-        </span>
-      </div>
-      <div className={styles.line}>
-        <span className={mergeClasses(styles.preview, styles.ellipsis, styles.muted)}>
-          {message.preview}
-        </span>
-        <CategoryTags accountId={message.accountId} names={categories} className={styles.tags} />
+      {props.showAvatar && (
+        <Avatar
+          name={avatarName}
+          image={avatarUrl ? { src: avatarUrl } : undefined}
+          color="colorful"
+          size={40}
+          className={mergeClasses(styles.avatar, avatarUrl && styles.logoAvatar)}
+          aria-hidden
+        />
+      )}
+      <div className={styles.body}>
+        <div className={styles.line}>
+          <span className={mergeClasses(styles.sender, styles.ellipsis, unread && styles.unread)}>
+            {draft && <span className={styles.draft}>{t('list.draft')} </span>}
+            {person || message.from.address}
+          </span>
+          <span className={mergeClasses(MARKS, styles.icons)}>
+            {message.importance === 'high' && <ImportantFilled className={styles.important} />}
+            {files && <AttachRegular />}
+            {flagged && <FlagFilled className={styles.flag} />}
+          </span>
+          {props.events && <QuickActions events={props.events} unread={unread} flagged={flagged} />}
+        </div>
+        <div className={styles.line}>
+          <span
+            className={mergeClasses(
+              styles.subject,
+              styles.ellipsis,
+              unread && styles.unread,
+              unread && styles.unreadSubject,
+            )}
+          >
+            {message.subject || t('reading.noSubject')}
+          </span>
+          <span className={mergeClasses(styles.time, unread && styles.unread)}>
+            {formatListTime(message.receivedAt, props.now)}
+          </span>
+        </div>
+        <div className={styles.line}>
+          <span className={mergeClasses(styles.preview, styles.ellipsis, styles.muted)}>
+            {message.preview}
+          </span>
+          <CategoryTags accountId={message.accountId} names={categories} className={styles.tags} />
+        </div>
       </div>
     </div>
   );
@@ -301,6 +339,7 @@ interface ChildRowProps {
   // Set when the message lies in another folder than the list, like an answer in Sent Items.
   folderName: string | undefined;
   selected: boolean;
+  showAvatar?: boolean;
   now: Date;
   onSelect(message: MessageSummary, event: MouseEvent): void;
   events?: RowEvents;
@@ -311,6 +350,8 @@ export const ChildRow = memo(function ChildRow(props: ChildRowProps) {
   const styles = useStyles();
   const { message, selected } = props;
   const unread = !message.isRead;
+  const senderLabel = message.from.name || message.from.address;
+  const avatarUrl = useSenderAvatar(message.from.address, props.showAvatar === true);
   return (
     <div
       className={mergeClasses(styles.root, styles.child, selected && styles.selected)}
@@ -320,31 +361,43 @@ export const ChildRow = memo(function ChildRow(props: ChildRowProps) {
       {...rowHandlers(props.events)}
     >
       {unread && <div className={styles.unreadBar} />}
-      <div className={styles.line}>
-        <span className={mergeClasses(styles.sender, styles.ellipsis, unread && styles.unread)}>
-          {message.from.name || message.from.address}
-        </span>
-        <span className={mergeClasses(MARKS, styles.icons)}>
-          {message.hasAttachments && <AttachRegular />}
-          {message.isFlagged && <FlagFilled className={styles.flag} />}
-        </span>
-        {props.events && (
-          <QuickActions events={props.events} unread={unread} flagged={message.isFlagged} />
-        )}
-        <span className={mergeClasses(styles.time, unread && styles.unread)}>
-          {formatListTime(message.receivedAt, props.now)}
-        </span>
-      </div>
-      <div className={styles.line}>
-        {props.folderName && <span className={styles.folder}>{props.folderName}</span>}
-        <span className={mergeClasses(styles.preview, styles.ellipsis, styles.muted)}>
-          {message.preview}
-        </span>
-        <CategoryTags
-          accountId={message.accountId}
-          names={message.categories}
-          className={styles.tags}
+      {props.showAvatar && (
+        <Avatar
+          name={senderLabel}
+          image={avatarUrl ? { src: avatarUrl } : undefined}
+          color="colorful"
+          size={32}
+          className={mergeClasses(styles.avatar, avatarUrl && styles.logoAvatar)}
+          aria-hidden
         />
+      )}
+      <div className={styles.body}>
+        <div className={styles.line}>
+          <span className={mergeClasses(styles.sender, styles.ellipsis, unread && styles.unread)}>
+            {senderLabel}
+          </span>
+          <span className={mergeClasses(MARKS, styles.icons)}>
+            {message.hasAttachments && <AttachRegular />}
+            {message.isFlagged && <FlagFilled className={styles.flag} />}
+          </span>
+          {props.events && (
+            <QuickActions events={props.events} unread={unread} flagged={message.isFlagged} />
+          )}
+          <span className={mergeClasses(styles.time, unread && styles.unread)}>
+            {formatListTime(message.receivedAt, props.now)}
+          </span>
+        </div>
+        <div className={styles.line}>
+          {props.folderName && <span className={styles.folder}>{props.folderName}</span>}
+          <span className={mergeClasses(styles.preview, styles.ellipsis, styles.muted)}>
+            {message.preview}
+          </span>
+          <CategoryTags
+            accountId={message.accountId}
+            names={message.categories}
+            className={styles.tags}
+          />
+        </div>
       </div>
     </div>
   );

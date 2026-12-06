@@ -1,9 +1,11 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import {
   CORE_PORT,
+  ACCOUNTS_ADD_IMAP,
   ACCOUNTS_ADD_MICROSOFT,
   ACCOUNTS_ADD_WEB,
   ACCOUNTS_CANCEL_ADD,
+  ACCOUNTS_DISCOVER_IMAP,
   ACCOUNTS_REMOVE,
   ATTACHMENTS_OPEN,
   ATTACHMENTS_SAVE,
@@ -70,6 +72,8 @@ const bridge: OutloBridge = {
   accounts: {
     addMicrosoft: () => ipcRenderer.invoke(ACCOUNTS_ADD_MICROSOFT),
     addWeb: (email, kind) => ipcRenderer.invoke(ACCOUNTS_ADD_WEB, email, kind),
+    discoverImap: (email) => ipcRenderer.invoke(ACCOUNTS_DISCOVER_IMAP, email),
+    addImap: (input) => ipcRenderer.invoke(ACCOUNTS_ADD_IMAP, input),
     cancelAdd: () => ipcRenderer.send(ACCOUNTS_CANCEL_ADD),
     remove: (accountId) => ipcRenderer.invoke(ACCOUNTS_REMOVE, accountId),
   },

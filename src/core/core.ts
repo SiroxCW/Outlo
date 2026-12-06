@@ -50,6 +50,7 @@ import {
 } from './demo/seeder';
 import type { Fetch } from './graph/client';
 import { RemoteImages, type ImageLoader } from './mail/remote-images';
+import { SenderAvatars } from './mail/sender-avatars';
 import { MailStore } from './mail/store';
 import { indexStoredTexts } from './mail/text-index';
 import { offlineSince } from './sync/account';
@@ -147,10 +148,14 @@ export function createCore(options: CoreOptions) {
   let seeding: Promise<void> = Promise.resolve();
   let engine: SyncEngine | undefined;
   const remoteImages = options.loadImage ? new RemoteImages(options.loadImage) : undefined;
+  const senderAvatars = options.loadImage
+    ? new SenderAvatars({ loadImage: options.loadImage, fetch: options.fetch })
+    : undefined;
   const accounts = store.listAccounts();
   log.info('Opened the database', {
     accounts: accounts.length,
     graph: accounts.filter((entry) => entry.provider === 'graph').length,
+    imap: accounts.filter((entry) => entry.provider === 'imap').length,
     web: accounts.filter((entry) => entry.provider === 'web').length,
     demo: accounts.filter((entry) => entry.provider === 'demo').length,
   });
@@ -247,6 +252,12 @@ export function createCore(options: CoreOptions) {
           .textList(input.urls, 'urls', MAX_IMAGE_URLS, 4000)
           .filter((url) => content.includes(url) || content.includes(url.replaceAll('&', '&amp;')));
         return remoteImages.fetch(urls);
+      },
+
+      'avatars.fetch': async (params) => {
+        if (!senderAvatars) return {};
+        const input = check.record(params, 'params');
+        return senderAvatars.fetch(check.textList(input.addresses, 'addresses', 50, 320));
       },
 
       'messages.search': (params) => {
@@ -541,7 +552,7 @@ export function createCore(options: CoreOptions) {
       'accounts.add': (params) => {
         const input = check.record(params, 'params');
         const id = store.addAccount(
-          check.oneOf(input.provider, 'provider', ['graph', 'web'] as const),
+          check.oneOf(input.provider, 'provider', ['graph', 'web', 'imap'] as const),
           check.text(input.remoteId, 'remoteId', 200),
           check.text(input.email, 'email', 320),
           check.text(input.displayName, 'displayName', 200),

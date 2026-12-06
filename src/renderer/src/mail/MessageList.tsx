@@ -132,6 +132,7 @@ interface MessageListProps {
   // The open message was picked below its conversation. Its own row is marked, not the
   // conversation's.
   selectedChild: boolean;
+  showAvatars?: boolean;
   onFilter(filter: MessageFilter): void;
   onView(view: ListView): void;
   onSelect(message: MessageSummary, child: boolean): void;
@@ -454,6 +455,7 @@ export function MessageList(props: MessageListProps) {
                           ? isPicked(childRow)
                           : child.id === selectedId && (pickedChild || !isHead)
                       }
+                      showAvatar={props.showAvatars}
                       now={state?.now ?? FALLBACK_NOW}
                       onSelect={(selected, event) => click(selected, row.offset, true, event)}
                       events={eventsOf(childRow, row.offset)}
@@ -474,6 +476,7 @@ export function MessageList(props: MessageListProps) {
                         : message.id === selectedId && !(expanded && pickedChild))
                     }
                     showRecipient={folder?.role === 'sent' || folder?.role === 'drafts'}
+                    showAvatar={props.showAvatars}
                     now={state?.now ?? FALLBACK_NOW}
                     onSelect={(selected, event) => click(selected, row.offset, false, event)}
                     events={message && eventsOf({ entry: message, child: false }, row.offset)}

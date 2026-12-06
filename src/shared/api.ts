@@ -10,7 +10,7 @@ export interface CoreInfo {
 export interface Account {
   id: number;
   // 'graph' for a Microsoft account with its mail in the app, 'web' for an account in web mode,
-  // 'demo' for invented data.
+  // 'imap' for an IMAP/SMTP account, 'demo' for invented data.
   provider: string;
   email: string;
   displayName: string;
@@ -195,6 +195,8 @@ export const COMPOSE_FORMAT_SETTING = 'composeFormat';
 export type ComposeFormat = 'html' | 'text';
 // Whether the reading pane shows mail as plain text, the setting "ui.readPlain": "on" or "off".
 export const READ_PLAIN_SETTING = 'readPlain';
+// Whether the message list shows sender profile pictures, the setting "ui.listAvatars": "on" or "off".
+export const LIST_AVATARS_SETTING = 'listAvatars';
 
 // How much of the text of mail this computer keeps, the setting "ui.offline": that of the last
 // 30 days, of the last year, or all of it. Older mail brings its text when it is opened.
@@ -328,6 +330,8 @@ export type CoreRequests = {
   // occur in that message are fetched. The result maps each address to the picture as a data URL;
   // what could not be fetched is left out.
   'images.fetch': { params: { messageId: number; urls: string[] }; result: Record<string, string> };
+  // Fetches company logos (BIMI / site icon) or sender avatars as data URLs.
+  'avatars.fetch': { params: { addresses: string[] }; result: Record<string, string> };
   'messages.search': { params: { query: string; limit: number }; result: MessageSummary[] };
   // People to suggest while a recipient is typed, from the mail of the account.
   'people.suggest': {
@@ -449,7 +453,12 @@ export type CoreRequest = <Method extends keyof CoreRequests>(
 export type HostRequests = {
   // Adds the account, or returns the existing one if it was added before.
   'accounts.add': {
-    params: { provider: 'graph' | 'web'; remoteId: string; email: string; displayName: string };
+    params: {
+      provider: 'graph' | 'web' | 'imap';
+      remoteId: string;
+      email: string;
+      displayName: string;
+    };
     result: { id: number };
   };
   // Deletes the account with all its local data. Returns its ID at the provider.
@@ -476,9 +485,51 @@ export type TokenResult =
   | { status: 'offline' }
   | { status: 'failed'; message: string };
 
+export type MailSecurity = 'ssl' | 'starttls' | 'none';
+export type AutoconfigSource = 'ispdb' | 'domain' | 'srv' | 'preset' | 'guess';
+
+export interface ImapConfig {
+  email: string;
+  displayName: string;
+  username: string;
+  imapHost: string;
+  imapPort: number;
+  imapSecurity: MailSecurity;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecurity: MailSecurity;
+}
+
+export interface ImapAccountInput extends ImapConfig {
+  password: string;
+}
+
+export interface ImapSecrets extends ImapConfig {
+  password: string;
+}
+
+export interface AutoconfigResult {
+  found: boolean;
+  source: AutoconfigSource;
+  displayName?: string;
+  username: string;
+  imapHost: string;
+  imapPort: number;
+  imapSecurity: MailSecurity;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecurity: MailSecurity;
+}
+
+export type ImapCredentialsResult =
+  | { status: 'ok'; config: ImapSecrets }
+  | { status: 'signInNeeded' }
+  | { status: 'failed'; message: string };
+
 // What the core asks of the main process. The main process keeps the sign-ins.
 export type HostServices = {
   'auth.getToken': { params: { remoteId: string; forceRefresh: boolean }; result: TokenResult };
+  'auth.getImapConfig': { params: { remoteId: string }; result: ImapCredentialsResult };
 };
 
 // Microsoft runs two versions of Outlook on the web. Which one an account belongs to cannot be
@@ -497,6 +548,8 @@ export interface AccountsBridge {
   addMicrosoft(): Promise<AddAccountResult>;
   // Adds an account in web mode. The address is only a label and a hint for the sign-in page.
   addWeb(email: string, kind: WebAccountKind): Promise<AddAccountResult>;
+  discoverImap(email: string): Promise<AutoconfigResult>;
+  addImap(input: ImapAccountInput): Promise<AddAccountResult>;
   cancelAdd(): void;
   remove(accountId: number): Promise<void>;
 }
@@ -644,6 +697,8 @@ export const WINDOW_PRINT = 'window:print';
 export const WINDOW_SET_UNREAD = 'window:set-unread';
 export const ACCOUNTS_ADD_MICROSOFT = 'accounts:add-microsoft';
 export const ACCOUNTS_ADD_WEB = 'accounts:add-web';
+export const ACCOUNTS_DISCOVER_IMAP = 'accounts:discover-imap';
+export const ACCOUNTS_ADD_IMAP = 'accounts:add-imap';
 export const ACCOUNTS_CANCEL_ADD = 'accounts:cancel-add';
 export const ACCOUNTS_REMOVE = 'accounts:remove';
 export const ATTACHMENTS_OPEN = 'attachments:open';
