@@ -435,6 +435,8 @@ export type CoreEvents = {
   'sync.changed': AccountSyncStatus[];
   // The provider refused to send a message. It is a draft again, with the reason.
   'drafts.refused': { id: number };
+  // A message was sent, but the server refused it for these recipients. The others got it.
+  'drafts.recipientsRefused': { subject: string; addresses: string[] };
   // New unread mail in an inbox, newest first. Not sent for what the first sync of a folder
   // brings in. The UI decides whether to announce it.
   'mail.arrived': { messages: MessageSummary[] };
@@ -512,6 +514,9 @@ export interface AutoconfigResult {
   found: boolean;
   source: AutoconfigSource;
   displayName?: string;
+  // The provider lets mail programs sign in only in ways the app does not have for mail
+  // servers, like the sign-in of Microsoft. A password will not work.
+  noPassword?: boolean;
   username: string;
   imapHost: string;
   imapPort: number;

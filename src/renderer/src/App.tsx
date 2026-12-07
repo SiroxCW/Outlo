@@ -37,6 +37,7 @@ import {
 } from '@shared/api';
 import { AddAccountDialog } from './accounts/AddAccountDialog';
 import { DeleteDataDialog } from './accounts/DeleteDataDialog';
+import { AvatarsDialog } from './shell/AvatarsDialog';
 import { RemoveAccountDialog } from './accounts/RemoveAccountDialog';
 import { WebAccountView } from './accounts/WebAccountView';
 import { Welcome } from './accounts/Welcome';
@@ -175,6 +176,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
   // Open: the account the signature settings start with.
   const [signaturesFor, setSignaturesFor] = useState<{ accountId: number | undefined }>();
   const [deletingData, setDeletingData] = useState(false);
+  const [askingAvatars, setAskingAvatars] = useState(false);
   const setDemo = (demo: boolean) => void window.outlo.session.setDemo(demo);
   const [folderWidth, setFolderWidth] = useState(() => Number(settings.get('folderWidth', '240')));
   const [listWidth, setListWidth] = useState(() => Number(settings.get('listWidth', '360')));
@@ -456,6 +458,11 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
   const composePlain = settings.get(COMPOSE_FORMAT_SETTING, 'html') === 'text';
   const readPlain = settings.get(READ_PLAIN_SETTING, 'off') === 'on';
   const showAvatars = settings.get(LIST_AVATARS_SETTING, 'off') === 'on';
+  // Profile pictures come from the internet. The user is told so before they are switched on.
+  const setAvatars = (on: boolean) => {
+    if (on) setAskingAvatars(true);
+    else settings.set(LIST_AVATARS_SETTING, 'off');
+  };
   useNewMailNotices(notify, notifySound);
   // A click on a notice opens its message in its folder, or the inbox of its account. All
   // inboxes stay open when they are, as new mail shows there too. A notice of Outlook on the
@@ -617,7 +624,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
               conversations={conversations}
               onConversations={setConversations}
               avatars={showAvatars}
-              onAvatars={(on) => settings.set(LIST_AVATARS_SETTING, on ? 'on' : 'off')}
+              onAvatars={setAvatars}
               undoSend={undoSend}
               onUndoSend={(seconds) => settings.set(UNDO_SEND_SETTING, String(seconds))}
               notify={notify}
@@ -665,7 +672,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
                   conversations={conversations}
                   onConversations={setConversations}
                   avatars={showAvatars}
-                  onAvatars={(on) => settings.set(LIST_AVATARS_SETTING, on ? 'on' : 'off')}
+                  onAvatars={setAvatars}
                   compose={compose}
                   onSignatures={(accountId) => setSignaturesFor({ accountId })}
                   moveOpen={moveOpen}
@@ -746,6 +753,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
                         removing !== undefined ||
                         signaturesFor !== undefined ||
                         deletingData ||
+                        askingAvatars ||
                         settingsOpen
                       }
                       // Only once Outlook is open, and only where the app is dark: a light app
@@ -857,6 +865,15 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
           />
         )}
         {deletingData && <DeleteDataDialog onClose={() => setDeletingData(false)} />}
+        {askingAvatars && (
+          <AvatarsDialog
+            onTurnOn={() => {
+              settings.set(LIST_AVATARS_SETTING, 'on');
+              setAskingAvatars(false);
+            }}
+            onClose={() => setAskingAvatars(false)}
+          />
+        )}
         {signaturesFor && (
           <SignaturesDialog
             accounts={mailAccounts}

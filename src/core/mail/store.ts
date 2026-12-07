@@ -204,6 +204,8 @@ export interface DraftToSend {
   attempts: number;
   // The user asked to send it, and whether a request to send it already left.
   sending: boolean;
+  // When the user asked to send it. The same for every try to send it.
+  sendRequestedAt: number | null;
   sendAttempted: boolean;
   subject: string;
   to: Address[];
@@ -1800,6 +1802,7 @@ export class MailStore {
       savedVersion: row.saved_version as number,
       attempts: row.attempts as number,
       sending: row.send_requested_at !== null,
+      sendRequestedAt: row.send_requested_at as number | null,
       sendAttempted: row.send_attempted === 1,
       subject: row.subject as string,
       to: JSON.parse(row.to_recipients as string) as Address[],
@@ -1962,6 +1965,45 @@ export class MailStore {
       this.sql(
         `DELETE FROM attachments WHERE message_id = ? AND remote_id IS NULL
            AND pending IN ('inherited', 'remove')`,
+      ).run(messageId);
+      this.updateHasAttachments(messageId);
+      const folder = this.sql('SELECT folder_id FROM messages WHERE id = ?').get(messageId);
+      return folder ? [folder.folder_id as number] : [];
+    });
+  }
+
+  // A provider that takes a draft whole, like a mail server, brings no files itself and gives
+  // them no IDs. A file the draft has from elsewhere, as from the message it forwards, is fetched
+  // and kept here.
+  keepAttachment(id: number, content: Uint8Array): void {
+    this.transaction(() => {
+      this.sql(
+        `INSERT INTO attachment_contents (attachment_id, content) VALUES (?, ?)
+         ON CONFLICT (attachment_id) DO UPDATE SET content = excluded.content`,
+      ).run(id, content);
+      this.sql(
+        `UPDATE attachments SET remote_id = NULL,
+           pending = CASE WHEN pending = 'inherited' THEN NULL ELSE pending END WHERE id = ?`,
+      ).run(id);
+    });
+  }
+
+  // Such a provider has the draft now, with all its files: none of them waits any more. They
+  // stay here. A picture that left the text is kept for undo. Returns the folder of the draft.
+  draftFilesSaved(messageId: number): number[] {
+    return this.transaction(() => {
+      this.sql(
+        `UPDATE attachments SET remote_id = NULL, pending = 'unused'
+         WHERE message_id = ? AND pending = 'remove' AND is_inline = 1
+           AND EXISTS (SELECT 1 FROM attachment_contents WHERE attachment_id = attachments.id)`,
+      ).run(messageId);
+      this.sql("DELETE FROM attachments WHERE message_id = ? AND pending = 'remove'").run(
+        messageId,
+      );
+      this.sql(
+        `UPDATE attachments SET remote_id = NULL, upload_url = NULL, upload_offset = 0,
+           pending = CASE WHEN pending = 'upload' THEN NULL ELSE pending END
+         WHERE message_id = ?`,
       ).run(messageId);
       this.updateHasAttachments(messageId);
       const folder = this.sql('SELECT folder_id FROM messages WHERE id = ?').get(messageId);
@@ -2136,14 +2178,18 @@ export class MailStore {
   }
 
   // A request to send left for the provider. Until it is known how it ended, the message is not
-  // sent again.
-  sendAttempted(messageId: number): void {
-    this.sql('UPDATE drafts SET send_attempted = 1 WHERE message_id = ?').run(messageId);
+  // sent again. False once the provider answered that it did not take the message.
+  sendAttempted(messageId: number, attempted = true): void {
+    this.sql('UPDATE drafts SET send_attempted = ? WHERE message_id = ?').run(
+      attempted ? 1 : 0,
+      messageId,
+    );
   }
 
   // The provider sent the message. With immutable IDs, its copy in Sent Items keeps the ID, so
-  // the message goes there here as well. Returns the folders whose content changed.
-  draftSent(messageId: number, now = Date.now()): number[] {
+  // the message goes there here as well. Without keep, the provider files a copy of its own
+  // that the sync brings, and the one here goes. Returns the folders whose content changed.
+  draftSent(messageId: number, now = Date.now(), keep = true): number[] {
     return this.transaction(() => {
       // Without a provider, the files of a forward are still those of the forwarded message.
       // They are copied, so they open from the sent message too.
@@ -2182,7 +2228,7 @@ export class MailStore {
       if (!message) return [...folderIds];
       const from = message.folder_id as number;
       const unread = message.is_read ? 0 : 1;
-      if (sent && sent.id !== from) {
+      if (sent && keep && sent.id !== from) {
         this.placeMessage(messageId, sent);
         this.sql('UPDATE messages SET received_at = ?, is_read = 1 WHERE id = ?').run(
           now,
@@ -2191,7 +2237,7 @@ export class MailStore {
         this.addCounts(from, -1, -unread);
         this.addCounts(sent.id as number, 1, 0);
         folderIds.add(sent.id as number);
-      } else if (!sent) {
+      } else if (!sent || !keep) {
         // Without a Sent Items folder here, the sync brings the copy once it is there.
         this.sql('DELETE FROM messages WHERE id = ?').run(messageId);
         this.addCounts(from, -1, -unread);
@@ -2467,12 +2513,13 @@ export class MailStore {
       }));
   }
 
-  // Known messages of a folder with their read/flag state, for IMAP UID and flag diffing.
+  // Known messages of a folder with what a mail server keeps as flags of a message, to compare
+  // them with what the server has. The categories are the stored text, a JSON list of names.
   listFolderMessageStates(
     folderId: number,
-  ): { remoteId: string; isRead: boolean; isFlagged: boolean }[] {
+  ): { remoteId: string; isRead: boolean; isFlagged: boolean; categories: string }[] {
     return this.sql(
-      `SELECT remote_id, is_read, is_flagged FROM messages
+      `SELECT remote_id, is_read, is_flagged, categories FROM messages
        WHERE folder_id = ? AND remote_id IS NOT NULL`,
     )
       .all(folderId)
@@ -2480,7 +2527,15 @@ export class MailStore {
         remoteId: row.remote_id as string,
         isRead: row.is_read === 1,
         isFlagged: row.is_flagged === 1,
+        categories: row.categories as string,
       }));
+  }
+
+  // The names of the categories of an account, in their order.
+  categoryNames(accountId: number): string[] {
+    return this.sql('SELECT name FROM categories WHERE account_id = ? ORDER BY position')
+      .all(accountId)
+      .map((row) => row.name as string);
   }
 
   // Makes the local folders of an account match the list. Returns whether anything changed.

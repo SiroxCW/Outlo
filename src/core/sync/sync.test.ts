@@ -39,6 +39,8 @@ function createSync(offline?: () => OfflineChoice): AccountSync {
       messagesChanged: (ids) => events.push(`messages:${ids.join(',')}`),
       statusChanged: () => events.push('status'),
       sendRefused: (ids) => events.push(`refused:${ids.join(',')}`),
+      recipientsRefused: (subject, addresses) =>
+        events.push(`incomplete:${subject}:${addresses.join(',')}`),
       mailArrived: (messages) => events.push(`arrived:${messages.map((m) => m.subject).join(',')}`),
     },
   });

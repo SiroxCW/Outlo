@@ -8,7 +8,7 @@
 
 ### **An open source Outlook-like mail client for Linux**
 
-_Outlo Mail works with Microsoft accounts today. Gmail and other IMAP accounts are planned._
+_Outlo Mail works with Microsoft accounts and with mailboxes at other providers over IMAP and SMTP. A sign-in with Google is planned._
 
 ![Outlo Mail](.github/screenshots/preview_main.png)
 
@@ -22,8 +22,9 @@ _Outlo Mail works with Microsoft accounts today. Gmail and other IMAP accounts a
 
 - **Work and school accounts**: Supports personal Microsoft accounts as well as Microsoft 365 work and school accounts, either with native Microsoft Graph sync or in an isolated web mode.
 - **Multiple accounts and inboxes in one place**: Run several personal and work/school accounts side by side in one window, including multiple web-mode accounts with separate sessions so sign-ins never overwrite each other. A unified inbox across accounts is next.
+- **Other mail providers**: Any mailbox on a mail server with IMAP and SMTP, such as GMX, WEB.DE, Fastmail, iCloud or Gmail with an app password. The app finds the server settings from the address.
 - **A real desktop client, not a web wrapper**: Native accounts keep mail in a local SQLite database for offline use, instant local search, background sync of changes, and no ads.
-- **More to come**: Gmail and generic IMAP/SMTP accounts, native Calendar and People views, and more Linux desktop integration (tray, `mailto:` links) are on the way.
+- **More to come**: A sign-in with Google, native Calendar and People views, and more Linux desktop integration (tray, `mailto:` links) are on the way.
 
 **Layout and reading**
 
@@ -72,7 +73,7 @@ Each release also has the `.deb` and `.rpm` files to install by hand, and `SHA25
 
 ## Planned
 
-- Gmail and generic IMAP/SMTP accounts with a unified inbox.
+- A sign-in with Google, and a unified inbox.
 - System tray and `mailto:` handling.
 - Native Calendar and People views (currently available in web mode).
 - An AUR package for Arch Linux.

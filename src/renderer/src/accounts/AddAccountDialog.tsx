@@ -17,7 +17,7 @@ import {
   Spinner,
   tokens,
 } from '@fluentui/react-components';
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import type {
   Account,
   AddAccountResult,
@@ -106,9 +106,14 @@ export function AddAccountDialog(props: AddAccountDialogProps) {
   const [smtpSecurity, setSmtpSecurity] = useState<MailSecurity>('ssl');
   const [discovering, setDiscovering] = useState(false);
   const [discoveryState, setDiscoveryState] = useState<'none' | 'found' | 'guess'>('none');
-  const [redetectNonce, setRedetectNonce] = useState(0);
+  // The provider of the address takes no password from a mail program.
+  const [noPassword, setNoPassword] = useState(false);
   const touched = useRef<Set<ImapField>>(new Set());
   const lastDomain = useRef('');
+  // The address the settings were last looked up for, and a number for every lookup, so the
+  // answer to an earlier one does not arrive on top of a later one.
+  const lookedUp = useRef('');
+  const lookup = useRef(0);
 
   const applyAutoconfig = (result: AutoconfigResult, force: boolean) => {
     const canSet = (field: ImapField) => force || !touched.current.has(field);
@@ -120,69 +125,58 @@ export function AddAccountDialog(props: AddAccountDialogProps) {
     if (canSet('smtpPort')) setSmtpPort(String(result.smtpPort));
     if (canSet('smtpSecurity')) setSmtpSecurity(result.smtpSecurity);
     setDiscoveryState(result.found ? 'found' : 'guess');
+    setNoPassword(result.noPassword === true);
   };
 
-  useEffect(() => {
-    if (mode !== 'other') return;
-    const trimmed = email.trim();
-    if (!VALID_EMAIL.test(trimmed)) return;
+  // What the address alone tells, without asking anyone.
+  const guessFrom = (value: string) => {
+    const trimmed = value.trim();
+    if (!VALID_EMAIL.test(trimmed)) {
+      setDiscoveryState('none');
+      setNoPassword(false);
+      return;
+    }
+    const domain = emailDomain(trimmed);
+    if (domain === lastDomain.current) return;
+    lastDomain.current = domain;
+    touched.current.clear();
+    applyAutoconfig(guessImapConfig(trimmed), false);
+  };
 
-    let cancelled = false;
-    const timer = setTimeout(() => {
-      setDiscovering(true);
-      void window.outlo.accounts
-        .discoverImap(trimmed)
-        .then((result) => {
-          if (cancelled) return;
-          applyAutoconfig(result, false);
-        })
-        .catch(() => {
-          // Keep the synchronous guess if lookup fails.
-        })
-        .finally(() => {
-          if (!cancelled) setDiscovering(false);
-        });
-    }, 350);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [email, mode, redetectNonce]);
+  // Looks the server settings of an address up on the internet. For that the address goes to
+  // the mail provider its domain names. So this waits until the address is complete: it runs
+  // when the field is left, on Enter and on request, never while the user types.
+  const lookUp = (value: string, again = false) => {
+    const trimmed = value.trim();
+    if (!VALID_EMAIL.test(trimmed) || (!again && trimmed === lookedUp.current)) return;
+    lookedUp.current = trimmed;
+    const mine = ++lookup.current;
+    setDiscovering(true);
+    void window.outlo.accounts
+      .discoverImap(trimmed)
+      .then((result) => {
+        if (mine === lookup.current) applyAutoconfig(result, false);
+      })
+      .catch(() => {
+        // What the address alone told stays.
+      })
+      .finally(() => {
+        if (mine === lookup.current) setDiscovering(false);
+      });
+  };
 
   const handleEmailChange = (value: string) => {
     setEmail(value);
     if (mode !== 'other') return;
-    const trimmed = value.trim();
-    if (!VALID_EMAIL.test(trimmed)) {
-      setDiscovering(false);
-      setDiscoveryState('none');
-      return;
-    }
-    const domain = emailDomain(trimmed);
-    if (domain !== lastDomain.current) {
-      lastDomain.current = domain;
-      for (const field of [
-        'username',
-        'imapHost',
-        'imapPort',
-        'imapSecurity',
-        'smtpHost',
-        'smtpPort',
-        'smtpSecurity',
-      ] as ImapField[]) {
-        touched.current.delete(field);
-      }
-      applyAutoconfig(guessImapConfig(trimmed), false);
-    }
-    setDiscovering(true);
+    // The answer for the address as it was is of no use any more.
+    lookup.current++;
+    setDiscovering(false);
+    guessFrom(value);
   };
 
   const redetect = () => {
-    const trimmed = email.trim();
-    if (!VALID_EMAIL.test(trimmed)) return;
     touched.current.clear();
-    setRedetectNonce((n) => n + 1);
+    lookUp(email, true);
   };
 
   const signIn = async () => {
@@ -308,6 +302,11 @@ export function AddAccountDialog(props: AddAccountDialogProps) {
                 onChange={(_event, data) => {
                   setMode(data.value as Mode);
                   setStep({ kind: 'choose' });
+                  // An address typed for another way to add the account is complete.
+                  if (data.value === 'other') {
+                    guessFrom(email);
+                    lookUp(email);
+                  }
                 }}
               >
                 <Radio value="full" label={option(t('add.modeFull'), t('add.modeFullText'))} />
@@ -358,6 +357,8 @@ export function AddAccountDialog(props: AddAccountDialogProps) {
                   aria-label={t('add.imapEmail')}
                   value={email}
                   onChange={(_event, data) => handleEmailChange(data.value)}
+                  onBlur={() => lookUp(email)}
+                  onKeyDown={(event) => event.key === 'Enter' && lookUp(email)}
                 />
                 <div className={styles.row}>
                   <div className={styles.field}>
@@ -498,6 +499,16 @@ export function AddAccountDialog(props: AddAccountDialogProps) {
                     </div>
                   </div>
                 </div>
+                {noPassword && (
+                  <MessageBar intent="warning">
+                    <MessageBarBody>{t('add.imapNoPassword')}</MessageBarBody>
+                  </MessageBar>
+                )}
+                {(imapSecurity === 'none' || smtpSecurity === 'none') && (
+                  <MessageBar intent="warning">
+                    <MessageBarBody>{t('add.imapUnencrypted')}</MessageBarBody>
+                  </MessageBar>
+                )}
                 {!secureStorage && (
                   <MessageBar intent="warning">
                     <MessageBarBody>{t('add.noKeyring')}</MessageBarBody>

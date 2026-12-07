@@ -22,21 +22,27 @@ const SECURITY_VALUES: readonly MailSecurity[] = ['ssl', 'starttls', 'none'];
 const storeFile = () => join(app.getPath('userData'), 'imap-accounts.bin');
 
 let accountsCache: Record<string, ImapSecrets> | undefined;
-let activeCancel: (() => void) | undefined;
+// The connection check that is running, if any.
+let active: { cancel(): void } | undefined;
 
+// A file that is there but cannot be read, as while the keyring is locked, is an error and not
+// an empty list: the next account stored would otherwise replace the passwords of all others.
 async function readAll(): Promise<Record<string, ImapSecrets>> {
   if (accountsCache) return accountsCache;
+  let encrypted: Buffer;
   try {
-    const encrypted = readFileSync(storeFile());
-    const decrypted = (await safeStorage.decryptStringAsync(encrypted)).result;
-    const parsed = JSON.parse(decrypted) as unknown;
-    accountsCache =
-      parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-        ? (parsed as Record<string, ImapSecrets>)
-        : {};
-  } catch {
+    encrypted = readFileSync(storeFile());
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     accountsCache = {};
+    return accountsCache;
   }
+  const decrypted = (await safeStorage.decryptStringAsync(encrypted)).result;
+  const parsed = JSON.parse(decrypted) as unknown;
+  accountsCache =
+    parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, ImapSecrets>)
+      : {};
   return accountsCache;
 }
 
@@ -119,9 +125,12 @@ function formatConnectionError(phase: 'IMAP' | 'SMTP', error: unknown): string {
   return `${phase} connection failed: ${detail}`;
 }
 
+// Signs in at both servers once. The check can be closed from outside through onClose, which
+// gets the way to close what is open at the moment.
 async function verifyImapAndSmtp(
   input: ImapAccountInput,
   isCancelled: () => boolean,
+  onClose: (close: () => void) => void,
 ): Promise<void> {
   const imap = new ImapFlow({
     host: input.imapHost,
@@ -134,13 +143,15 @@ async function verifyImapAndSmtp(
     connectionTimeout: CONNECT_TIMEOUT_MS,
     greetingTimeout: 10_000,
   });
-  activeCancel = () => {
+  // The call that is running fails with the same error.
+  imap.on('error', () => {});
+  onClose(() => {
     try {
       imap.close();
     } catch {
       // Ignore close errors while cancelling.
     }
-  };
+  });
   try {
     await imap.connect();
     await imap.logout().catch(() => imap.close());
@@ -167,7 +178,7 @@ async function verifyImapAndSmtp(
     greetingTimeout: 10_000,
     socketTimeout: CONNECT_TIMEOUT_MS,
   });
-  activeCancel = () => transporter.close();
+  onClose(() => transporter.close());
   try {
     await transporter.verify();
   } catch (error) {
@@ -181,19 +192,25 @@ async function verifyImapAndSmtp(
 class CancelledError extends Error {}
 
 export async function addImapAccount(rawInput: unknown): Promise<AddAccountResult> {
-  if (activeCancel) {
+  if (active) {
     return { status: 'failed', message: 'Another connection check is already running' };
   }
   let cancelled = false;
-  const previousCancel = activeCancel;
-  void previousCancel;
+  let close: (() => void) | undefined;
+  const check = {
+    cancel() {
+      cancelled = true;
+      close?.();
+    },
+  };
+  active = check;
   try {
     const input = validateInput(rawInput);
-    const cancelHook = () => {
-      cancelled = true;
-    };
-    activeCancel = cancelHook;
-    await verifyImapAndSmtp(input, () => cancelled);
+    await verifyImapAndSmtp(
+      input,
+      () => cancelled,
+      (closer) => (close = closer),
+    );
     if (cancelled) return { status: 'cancelled' };
 
     const remoteId = input.email.toLowerCase();
@@ -215,14 +232,12 @@ export async function addImapAccount(rawInput: unknown): Promise<AddAccountResul
     log.warn('IMAP account setup failed', {}, error);
     return { status: 'failed', message };
   } finally {
-    activeCancel = undefined;
+    if (active === check) active = undefined;
   }
 }
 
 export function cancelImapAdd(): void {
-  const cancel = activeCancel;
-  activeCancel = undefined;
-  cancel?.();
+  active?.cancel();
 }
 
 export async function getImapConfig(remoteId: string): Promise<ImapCredentialsResult> {
@@ -237,10 +252,15 @@ export async function getImapConfig(remoteId: string): Promise<ImapCredentialsRe
 }
 
 export async function forgetImapAccount(remoteId: string): Promise<void> {
-  const all = { ...(await readAll()) };
-  if (!(remoteId in all)) return;
-  delete all[remoteId];
-  await writeAll(all);
+  try {
+    const all = { ...(await readAll()) };
+    if (!(remoteId in all)) return;
+    delete all[remoteId];
+    await writeAll(all);
+  } catch (error) {
+    // The account is gone from the app all the same. Its password stays in the file, unread.
+    log.warn('The password of a removed account could not be deleted', {}, error);
+  }
 }
 
 export function forgetAllImapAccounts(): void {

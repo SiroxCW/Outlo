@@ -216,6 +216,8 @@ interface MessageRowProps {
   // Sent mail shows who it went to, everything else who it came from.
   showRecipient: boolean;
   showAvatar?: boolean;
+  // False where no picture is fetched for a sender, as in the junk folder: the row shows initials.
+  lookUpAvatar?: boolean;
   now: Date;
   onSelect(message: ListEntry, event: MouseEvent): void;
   events?: RowEvents;
@@ -231,7 +233,10 @@ export const MessageRow = memo(function MessageRow(props: MessageRowProps) {
     ? (props.showRecipient ? message.to[0]?.address : message.conversation?.senders[0]?.address) ||
       message.from.address
     : '';
-  const avatarUrl = useSenderAvatar(avatarAddress, Boolean(message && props.showAvatar));
+  const avatarUrl = useSenderAvatar(
+    avatarAddress,
+    Boolean(message && props.showAvatar && props.lookUpAvatar !== false),
+  );
 
   // The row is on screen before its page has arrived from the core.
   if (!message) {
@@ -340,6 +345,7 @@ interface ChildRowProps {
   folderName: string | undefined;
   selected: boolean;
   showAvatar?: boolean;
+  lookUpAvatar?: boolean;
   now: Date;
   onSelect(message: MessageSummary, event: MouseEvent): void;
   events?: RowEvents;
@@ -351,7 +357,10 @@ export const ChildRow = memo(function ChildRow(props: ChildRowProps) {
   const { message, selected } = props;
   const unread = !message.isRead;
   const senderLabel = message.from.name || message.from.address;
-  const avatarUrl = useSenderAvatar(message.from.address, props.showAvatar === true);
+  const avatarUrl = useSenderAvatar(
+    message.from.address,
+    props.showAvatar === true && props.lookUpAvatar !== false,
+  );
   return (
     <div
       className={mergeClasses(styles.root, styles.child, selected && styles.selected)}

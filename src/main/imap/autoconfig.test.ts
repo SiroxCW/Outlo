@@ -109,6 +109,42 @@ describe('discoverImapConfig', () => {
     });
   });
 
+  it('says so when the provider takes no password', async () => {
+    // A mailbox at Microsoft: nothing is looked up at all.
+    let lookups = 0;
+    const counted = {
+      fetchText: async () => {
+        lookups++;
+        return null;
+      },
+      resolveMx: async () => {
+        lookups++;
+        return [];
+      },
+      resolveSrv: async () => [],
+    };
+    const personal = await discoverImapConfig('alex@outlook.com', counted);
+    expect(personal).toMatchObject({ found: false, noPassword: true });
+    expect(lookups).toBe(0);
+
+    // The domain of a company whose mail is at Microsoft.
+    const company = await discoverImapConfig('alex@company.example', {
+      fetchText: async () => null,
+      resolveMx: async () => [
+        { exchange: 'company-example.mail.protection.outlook.com', priority: 0 },
+      ],
+      resolveSrv: async () => [],
+    });
+    expect(company).toMatchObject({ found: false, noPassword: true });
+
+    // A provider whose settings name no way to sign in but OAuth.
+    const oauthOnly = SAMPLE_ISPDB_XML.replaceAll('password-cleartext', 'OAuth2');
+    expect(parseAutoconfigXml(oauthOnly, 'alex@example.org', 'ispdb')?.noPassword).toBe(true);
+    expect(
+      parseAutoconfigXml(SAMPLE_ISPDB_XML, 'alex@example.org', 'ispdb')?.noPassword,
+    ).toBeUndefined();
+  });
+
   it('uses DNS SRV records (RFC 6186) when ISPDB and MX have no match', async () => {
     const result = await discoverImapConfig('alex@selfhosted.example', {
       fetchText: async () => null,

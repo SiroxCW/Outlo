@@ -6,6 +6,7 @@ import {
   defaultSmtpPort,
   emailDomain,
   guessImapConfig,
+  isMicrosoftDomain,
   presetForDomain,
 } from '@shared/accounts';
 
@@ -127,6 +128,8 @@ export function parseAutoconfigXml(
     found: true,
     source,
     displayName,
+    noPassword:
+      (imap.auths.length > 0 && imap.auths.every((auth) => auth === 'oauth2')) || undefined,
     username: imap.username || email.trim(),
     imapHost: imap.hostname,
     imapPort: imap.port,
@@ -266,6 +269,8 @@ export async function discoverImapConfig(
 ): Promise<AutoconfigResult> {
   const domain = emailDomain(email);
   if (!domain || !HOSTNAME.test(domain)) return guessImapConfig(email);
+  // Nothing to look up: such a mailbox takes no password.
+  if (isMicrosoftDomain(domain)) return guessImapConfig(email);
 
   const fetchText = deps.fetchText ?? defaultFetchText;
   const mxLookup = deps.resolveMx ?? resolveMx;
@@ -306,6 +311,8 @@ export async function discoverImapConfig(
     for (const record of mxRecords) {
       const target = mxTargetDomain(record.exchange);
       if (!target || target === domain) continue;
+      // A domain of a company or school whose mail is at Microsoft.
+      if (isMicrosoftDomain(target)) return { ...guessImapConfig(email), noPassword: true };
       const mxPreset = presetForDomain(target);
       if (mxPreset) {
         return {

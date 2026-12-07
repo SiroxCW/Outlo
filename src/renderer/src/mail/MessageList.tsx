@@ -456,6 +456,7 @@ export function MessageList(props: MessageListProps) {
                           : child.id === selectedId && (pickedChild || !isHead)
                       }
                       showAvatar={props.showAvatars}
+                      lookUpAvatar={folder?.role !== 'junk'}
                       now={state?.now ?? FALLBACK_NOW}
                       onSelect={(selected, event) => click(selected, row.offset, true, event)}
                       events={eventsOf(childRow, row.offset)}
@@ -477,6 +478,7 @@ export function MessageList(props: MessageListProps) {
                     }
                     showRecipient={folder?.role === 'sent' || folder?.role === 'drafts'}
                     showAvatar={props.showAvatars}
+                    lookUpAvatar={folder?.role !== 'junk'}
                     now={state?.now ?? FALLBACK_NOW}
                     onSelect={(selected, event) => click(selected, row.offset, false, event)}
                     events={message && eventsOf({ entry: message, child: false }, row.offset)}

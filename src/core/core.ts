@@ -149,7 +149,7 @@ export function createCore(options: CoreOptions) {
   let engine: SyncEngine | undefined;
   const remoteImages = options.loadImage ? new RemoteImages(options.loadImage) : undefined;
   const senderAvatars = options.loadImage
-    ? new SenderAvatars({ loadImage: options.loadImage, fetch: options.fetch })
+    ? new SenderAvatars({ loadImage: options.loadImage })
     : undefined;
   const accounts = store.listAccounts();
   log.info('Opened the database', {
@@ -731,6 +731,8 @@ export function createCore(options: CoreOptions) {
           messagesChanged: (folderIds) => server.emit('messages.changed', { folderIds }),
           statusChanged: () => engine && server.emit('sync.changed', engine.status()),
           sendRefused: (ids) => ids.forEach((id) => server.emit('drafts.refused', { id })),
+          recipientsRefused: (subject, addresses) =>
+            server.emit('drafts.recipientsRefused', { subject, addresses }),
           mailArrived: (messages) => server.emit('mail.arrived', { messages }),
         },
       });

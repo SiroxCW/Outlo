@@ -46,6 +46,10 @@ describe('IMAP defaults and presets', () => {
       smtpPort: 587,
       smtpSecurity: 'starttls',
     });
+    // A mailbox at Microsoft takes no password, so it gets no preset.
+    expect(guessImapConfig('ann@outlook.com')).toMatchObject({ found: false, noPassword: true });
+    expect(guessImapConfig('ann@hotmail.co.uk').noPassword).toBe(true);
+    expect(guessImapConfig('ann@custom.example').noPassword).toBeUndefined();
     expect(guessImapConfig('ann@custom.example')).toMatchObject({
       found: false,
       source: 'guess',

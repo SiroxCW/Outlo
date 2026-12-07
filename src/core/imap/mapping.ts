@@ -5,11 +5,11 @@ import type {
   MessageEnvelopeObject,
   MessageStructureObject,
 } from 'imapflow';
-import { simpleParser } from 'mailparser';
-import { MAX_PICTURE_SIZE, type Address, type FolderRole, type MessageBody } from '@shared/api';
+import type { Address, FolderRole, MessageBody } from '@shared/api';
+import { htmlToPlainText, plainTextToHtml } from '@shared/plain-text';
 import type { RemoteMessage } from '../graph/mapping';
 import { INLINE_IMAGE_TYPES, type NewAttachment, type RemoteFolder } from '../mail/store';
-import { htmlToText } from '../mail/text';
+import type { RemoteCategory } from '../sync/categories';
 
 const PREVIEW_LENGTH = 255;
 
@@ -54,6 +54,11 @@ export function decodeImapRemoteId(
   }
 }
 
+// To do: Google has a folder with all mail (special use "\\All"), in which every message of the
+// other folders is a second time. Here it is a folder like any other, so its mail comes up
+// twice in a search and in a conversation. It cannot simply be left out: mail archived at
+// Google is in that folder only. The same message has to be known by its ID at Google
+// (emailId of a fetched message) and shown once.
 export function toRemoteFolders(mailboxes: ListResponse[]): RemoteFolder[] {
   const selectable = mailboxes.filter(
     (entry) => !entry.flags?.has('\\Noselect') && !entry.flags?.has('\\NonExistent'),
@@ -172,11 +177,64 @@ function parseDate(value: Date | string | undefined): number | undefined {
   return undefined;
 }
 
+// A mail server has no list of categories. So every account on one gets the same list: the six
+// colours Outlook gives a new mailbox.
+export const IMAP_CATEGORIES: RemoteCategory[] = [
+  { name: 'Blue category', color: 'preset7' },
+  { name: 'Green category', color: 'preset4' },
+  { name: 'Orange category', color: 'preset1' },
+  { name: 'Purple category', color: 'preset8' },
+  { name: 'Red category', color: 'preset0' },
+  { name: 'Yellow category', color: 'preset3' },
+];
+
+// The server keeps a category as a keyword on the message. Five of the colours use the keywords
+// that Thunderbird and other mail programs have for their coloured labels, so a label set
+// there shows here, and the other way round.
+const LABEL_KEYWORDS: Record<string, string> = {
+  'red category': '$label1',
+  'orange category': '$label2',
+  'green category': '$label3',
+  'blue category': '$label4',
+  'purple category': '$label5',
+};
+
+// The keyword of a category. A keyword has no spaces and only plain letters, digits and a few
+// signs, so everything else is written as the number of its bytes.
+export function keywordOf(category: string): string {
+  const label = LABEL_KEYWORDS[category.trim().toLowerCase()];
+  if (label) return label;
+  let keyword = '';
+  for (const byte of Buffer.from(category.trim(), 'utf8')) {
+    const sign = String.fromCharCode(byte);
+    if (/[A-Za-z0-9.-]/.test(sign)) keyword += sign;
+    else if (sign === ' ') keyword += '_';
+    else keyword += `=${byte.toString(16).toUpperCase().padStart(2, '0')}`;
+  }
+  return keyword;
+}
+
+// The categories of an account that a message has, by its keywords. The server does not tell
+// upper and lower case apart in a keyword.
+export function categoriesOf(flags: Set<string> | undefined, categories: string[]): string[] {
+  if (!flags || flags.size === 0 || categories.length === 0) return [];
+  const keywords = new Set([...flags].map((flag) => flag.toLowerCase()));
+  return categories.filter((name) => keywords.has(keywordOf(name).toLowerCase()));
+}
+
+// Whether a folder keeps keywords. Where it does not, categories stay on this computer.
+export function keepsKeywords(mailbox: { permanentFlags?: Set<string> | undefined }): boolean {
+  return !mailbox.permanentFlags || mailbox.permanentFlags.has('\\*');
+}
+
+// The header of a message as the store takes it. The categories are those of the account, to
+// find the ones the message has.
 export function toRemoteMessage(
   folderPath: string,
   uidValidity: string,
   role: FolderRole | null,
   msg: FetchMessageObject,
+  categories: string[] = [],
 ): RemoteMessage {
   const envelope = msg.envelope;
   const fromEntry = envelope?.from?.[0] ?? envelope?.sender?.[0];
@@ -198,54 +256,133 @@ export function toRemoteMessage(
       hasAttachments: hasAttachmentsInStructure(msg.bodyStructure),
       importance: 'normal',
       isDraft: flags.has('\\Draft') || role === 'drafts',
-      categories: [],
+      categories: categoriesOf(flags, categories),
     },
   };
 }
 
-function cleanCid(cid: string | undefined): string | null {
-  const cleaned = cid?.trim().replace(/^<|>$/g, '');
+// A part of a message that is text to read.
+export interface TextPart {
+  part: string;
+  html: boolean;
+}
+
+// A part that is a file: an attachment, or a picture the text shows.
+export interface FilePart {
+  part: string;
+  name: string;
+  contentType: string;
+  // The size of the file itself, estimated from the size it has on its way.
+  size: number;
+  contentId: string | null;
+  // Sent as an attachment, even if it has a content ID.
+  attached: boolean;
+}
+
+export interface BodyPlan {
+  texts: TextPart[];
+  files: FilePart[];
+}
+
+function cleanContentId(id: string | undefined): string | null {
+  const cleaned = id?.trim().replace(/^<|>$/g, '');
   return cleaned || null;
 }
 
-export async function parseImapBody(raw: Buffer): Promise<{
-  body: MessageBody;
-  attachments: NewAttachment[];
-  preview: string;
-}> {
-  const parsed = await simpleParser(raw);
-  const hasHtml = typeof parsed.html === 'string' && parsed.html.trim().length > 0;
-  const body: MessageBody = hasHtml
-    ? { contentType: 'html', content: parsed.html as string }
-    : { contentType: 'text', content: parsed.text ?? '' };
+// Base64 carries 57 bytes in a line of 76 characters and a line break.
+function decodedSize(node: MessageStructureObject): number {
+  const size = node.size ?? 0;
+  return node.encoding?.toLowerCase() === 'base64' ? Math.round((size * 57) / 78) : size;
+}
 
-  const previewSource = parsed.text || (hasHtml ? htmlToText(body.content) : '');
-  const preview = previewSource.replace(/\s+/g, ' ').trim().slice(0, PREVIEW_LENGTH);
+function fileName(node: MessageStructureObject, type: string): string {
+  const given = node.dispositionParameters?.filename ?? node.parameters?.name;
+  if (given?.trim()) return given.trim();
+  if (type === 'message/rfc822') return `${node.envelope?.subject?.trim() || 'message'}.eml`;
+  return 'attachment';
+}
 
-  const attachments: NewAttachment[] = parsed.attachments.map((att, index) => {
-    const contentId = cleanCid(att.cid ?? att.contentId);
-    const contentType = att.contentType || 'application/octet-stream';
-    const isInline = Boolean(
-      att.related || (att.contentDisposition === 'inline' && contentId !== null),
-    );
-    const size = att.size ?? att.content.length;
-    const keepInline =
-      body.contentType === 'html' &&
-      contentId !== null &&
-      body.content.includes(`cid:${contentId}`) &&
-      INLINE_IMAGE_TYPES.test(contentType) &&
-      size <= MAX_PICTURE_SIZE;
+function planNode(node: MessageStructureObject): BodyPlan {
+  const type = node.type.toLowerCase();
+  const children = node.childNodes ?? [];
+  if (type.startsWith('multipart/') && children.length > 0) {
+    const plans = children.map(planNode);
+    const files = plans.flatMap((plan) => plan.files);
+    if (type !== 'multipart/alternative') return { texts: plans.flatMap((p) => p.texts), files };
+    // The same text in several forms: the last one with HTML, else the last one with text.
+    const best =
+      plans.findLast((plan) => plan.texts.some((text) => text.html)) ??
+      plans.findLast((plan) => plan.texts.length > 0);
+    return { texts: best?.texts ?? [], files };
+  }
+  // A part of a message that stands alone is numbered 1.
+  const part = node.part ?? '1';
+  const disposition = node.disposition?.toLowerCase();
+  const named = Boolean(node.dispositionParameters?.filename ?? node.parameters?.name);
+  const isText = type === 'text/plain' || type === 'text/html';
+  if (isText && disposition !== 'attachment' && !(named && disposition !== 'inline')) {
+    return { texts: [{ part, html: type === 'text/html' }], files: [] };
+  }
+  return {
+    texts: [],
+    files: [
+      {
+        part,
+        name: fileName(node, type),
+        contentType: type,
+        size: decodedSize(node),
+        contentId: cleanContentId(node.id),
+        attached: disposition === 'attachment',
+      },
+    ],
+  };
+}
 
-    return {
-      remoteId: String(index),
-      name: att.filename || 'attachment',
-      contentType,
-      size,
-      isInline,
-      contentId,
-      content: keepInline ? new Uint8Array(att.content) : undefined,
-    };
-  });
+// What to fetch of a message to read it, from the structure the server reports: the parts with
+// its text, and its files. A message inside a message is a file.
+export function planBody(structure: MessageStructureObject): BodyPlan {
+  return planNode(structure);
+}
 
-  return { body, attachments, preview };
+// The text of a message from its parts. Plain parts next to HTML ones, like the footer of a
+// mailing list, become HTML as well.
+export function joinTexts(parts: { html: boolean; content: string }[]): MessageBody {
+  if (!parts.some((entry) => entry.html)) {
+    return { contentType: 'text', content: parts.map((entry) => entry.content).join('\n') };
+  }
+  const html = parts.map((entry) => (entry.html ? entry.content : plainTextToHtml(entry.content)));
+  return { contentType: 'html', content: html.join('<br>') };
+}
+
+// The files of a message as the store keeps them. A picture counts as part of the text when
+// the text shows it by its content ID.
+export function toAttachments(files: FilePart[], body: MessageBody): NewAttachment[] {
+  return files.map((file) => ({
+    remoteId: file.part,
+    name: file.name,
+    contentType: file.contentType,
+    size: file.size,
+    isInline: isShown(file, body),
+    contentId: file.contentId,
+  }));
+}
+
+// Whether the text shows this file as a picture.
+export function isShown(file: FilePart, body: MessageBody): boolean {
+  return (
+    !file.attached &&
+    file.contentId !== null &&
+    body.contentType === 'html' &&
+    INLINE_IMAGE_TYPES.test(file.contentType) &&
+    body.content.includes(`cid:${file.contentId}`)
+  );
+}
+
+// The start of the text, for the list of messages. The addresses of links are left out.
+export function previewOf(body: MessageBody): string {
+  const text =
+    body.contentType === 'html'
+      ? htmlToPlainText(body.content).replace(/\s*<(?:https?|mailto):[^<>\s]*>/g, '')
+      : body.content;
+  return text.replace(/\s+/g, ' ').trim().slice(0, PREVIEW_LENGTH);
 }

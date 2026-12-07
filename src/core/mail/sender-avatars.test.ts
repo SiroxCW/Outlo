@@ -1,21 +1,35 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  candidateDomains,
   extractIconLinks,
+  isReservedDomain,
+  logoDomain,
   parseBimiRecord,
   SenderAvatars,
 } from './sender-avatars';
 
-describe('candidateDomains and personal filtering', () => {
-  it('excludes personal webmail domains', () => {
-    expect(candidateDomains('gmail.com')).toEqual([]);
-    expect(candidateDomains('outlook.de')).toEqual([]);
-    expect(candidateDomains('gmx.net')).toEqual([]);
+describe('logoDomain', () => {
+  it('has no logo for domains where everyone has a mailbox of their own', () => {
+    expect(logoDomain('gmail.com')).toBeNull();
+    expect(logoDomain('outlook.de')).toBeNull();
+    expect(logoDomain('gmx.net')).toBeNull();
   });
 
-  it('includes subdomain and registrable base domain while respecting co.uk', () => {
-    expect(candidateDomains('mail.stripe.com')).toEqual(['mail.stripe.com', 'stripe.com']);
-    expect(candidateDomains('news.amazon.co.uk')).toEqual(['news.amazon.co.uk', 'amazon.co.uk']);
+  it('is the domain the sender registered, never a name below it', () => {
+    expect(logoDomain('stripe.com')).toBe('stripe.com');
+    expect(logoDomain('mail.stripe.com')).toBe('stripe.com');
+    // A name for one recipient would tell the sender who asked.
+    expect(logoDomain('u12345.news.acme.com')).toBe('acme.com');
+    expect(logoDomain('u12345.abc.de')).toBe('abc.de');
+    expect(logoDomain('news.amazon.co.uk')).toBe('amazon.co.uk');
+    expect(logoDomain('shop.example.com.au')).toBe('example.com.au');
+  });
+
+  it('asks nothing about domains that are not on the internet', () => {
+    for (const domain of ['demo.example', 'mail.test', 'printer.local', 'localhost', '10.0.0.7']) {
+      expect(isReservedDomain(domain)).toBe(true);
+      expect(logoDomain(domain)).toBeNull();
+    }
+    expect(isReservedDomain('acme.com')).toBe(false);
   });
 });
 
@@ -39,6 +53,17 @@ describe('BIMI and icon link parsing', () => {
       'https://acme.com/brand.svg',
       'https://acme.com/small.ico',
     ]);
+  });
+
+  it('takes no icon that is not fetched over HTTPS from the internet', () => {
+    const html = `
+      <head>
+        <link rel="icon" href="http://acme.com/plain.ico">
+        <link rel="icon" href="https://192.168.1.1/router.ico">
+        <link rel="icon" href="https://printer.local/icon.png">
+        <link rel="icon" href="/fine.ico">
+      </head>`;
+    expect(extractIconLinks(html, 'https://acme.com/')).toEqual(['https://acme.com/fine.ico']);
   });
 });
 
@@ -77,6 +102,59 @@ describe('SenderAvatars', () => {
 
     const result = await avatars.fetch(['receipts@mail.stripe.com']);
     expect(result['receipts@mail.stripe.com']).toBe('data:image/png;base64,AQID');
+  });
+
+  it('asks the registered domain only, over HTTPS, and checks every redirect', async () => {
+    const requested: string[] = [];
+    const redirects: boolean[] = [];
+    const names: string[] = [];
+    const avatars = new SenderAvatars({
+      loadImage: async (url, options) => {
+        requested.push(url);
+        redirects.push(
+          options.allowRedirect('https://www.acme.com/'),
+          options.allowRedirect('http://www.acme.com/'),
+          options.allowRedirect('https://192.168.1.1/'),
+        );
+        // The start page names an icon. It is fetched like a picture, with the same checks.
+        return url === 'https://acme.com/'
+          ? {
+              contentType: 'text/html; charset=utf-8',
+              data: Buffer.from('<head><link rel="icon" href="/brand.png"></head>'),
+            }
+          : url === 'https://acme.com/brand.png'
+            ? { contentType: 'image/png', data: new Uint8Array([7]) }
+            : null;
+      },
+      resolveTxt: async (name) => {
+        names.push(name);
+        return [];
+      },
+    });
+
+    const result = await avatars.fetch(['news@u12345.mail.acme.com']);
+    expect(result['news@u12345.mail.acme.com']).toBe('data:image/png;base64,Bw==');
+    expect(names).toEqual(['default._bimi.acme.com']);
+    expect(requested).toEqual([
+      'https://acme.com/apple-touch-icon.png',
+      'https://acme.com/favicon.svg',
+      'https://acme.com/favicon.ico',
+      'https://acme.com/',
+      'https://acme.com/brand.png',
+    ]);
+    expect(new Set(redirects.filter((_, index) => index % 3 === 0))).toEqual(new Set([true]));
+    expect(redirects.filter((_, index) => index % 3 !== 0)).not.toContain(true);
+  });
+
+  it('asks nothing about the senders of the demo', async () => {
+    const loadImage = vi.fn(async () => null);
+    const resolveTxt = vi.fn(async () => []);
+    const avatars = new SenderAvatars({ loadImage, resolveTxt });
+    expect(
+      await avatars.fetch(['ann@demo.example', 'bob@mail.test', 'printer@office.local']),
+    ).toEqual({});
+    expect(loadImage).not.toHaveBeenCalled();
+    expect(resolveTxt).not.toHaveBeenCalled();
   });
 
   it('checks Gravatar only for personal domains', async () => {

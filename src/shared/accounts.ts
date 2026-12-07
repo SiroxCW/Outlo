@@ -9,6 +9,12 @@ export function guessWebAccountKind(email: string): WebAccountKind {
   return PERSONAL.test(email.trim()) ? 'personal' : 'work';
 }
 
+// Microsoft no longer lets a mail program sign in to its mailboxes with a password, so they
+// cannot be used as a mail server here. They have the sign-in of Microsoft instead.
+export function isMicrosoftDomain(domain: string): boolean {
+  return PERSONAL.test(`@${domain}`);
+}
+
 export function defaultImapPort(security: MailSecurity): number {
   return security === 'ssl' ? 993 : 143;
 }
@@ -43,15 +49,6 @@ const GMAIL: ProviderPreset = {
   smtpSecurity: 'ssl',
 };
 
-const OUTLOOK: ProviderPreset = {
-  imapHost: 'outlook.office365.com',
-  imapPort: 993,
-  imapSecurity: 'ssl',
-  smtpHost: 'smtp.office365.com',
-  smtpPort: 587,
-  smtpSecurity: 'starttls',
-};
-
 const YAHOO: ProviderPreset = {
   imapHost: 'imap.mail.yahoo.com',
   imapPort: 993,
@@ -73,10 +70,6 @@ const ICLOUD: ProviderPreset = {
 const PRESETS: Record<string, ProviderPreset> = {
   'gmail.com': GMAIL,
   'googlemail.com': GMAIL,
-  'outlook.com': OUTLOOK,
-  'hotmail.com': OUTLOOK,
-  'live.com': OUTLOOK,
-  'msn.com': OUTLOOK,
   'yahoo.com': YAHOO,
   'ymail.com': YAHOO,
   'icloud.com': ICLOUD,
@@ -229,6 +222,7 @@ export function guessImapConfig(email: string): AutoconfigResult {
   return {
     found: false,
     source: 'guess',
+    noPassword: isMicrosoftDomain(domain) || undefined,
     username: trimmed,
     imapHost: domain ? `imap.${domain}` : '',
     imapPort: 993,

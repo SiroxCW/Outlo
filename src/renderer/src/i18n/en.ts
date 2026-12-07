@@ -44,6 +44,14 @@ export const en = {
   'ribbon.layout': 'Layout',
   'ribbon.conversations': 'Group into conversations',
   'settings.avatars': 'Show profile pictures',
+  'avatars.title': 'Show profile pictures?',
+  'avatars.text':
+    'Profile pictures are fetched from the internet. No other part of the message list is.',
+  'avatars.where':
+    'The logo of a company comes from the website of its domain. The picture of a person comes from Gravatar, which gets a code made from the address of that person. Both can see the internet address of your computer, and that it asked.',
+  'avatars.junk':
+    'Nothing is fetched for mail in the junk folder. You can switch this off at any time.',
+  'avatars.turnOn': 'Show pictures',
 
   'folders.allInboxes': 'All inboxes',
   'folders.favorites': 'Favorites',
@@ -95,6 +103,8 @@ export const en = {
   'sending.undo': 'Undo',
   'sending.tooLate': 'Too late to undo. The message is on its way.',
   'sending.refused': "A message wasn't sent",
+  'sending.notEveryone': 'A message did not reach everyone',
+  'sending.refusedFor': 'The mail server refused it for:',
   'sending.open': 'Open',
   'sending.dismiss': 'Dismiss',
 
@@ -156,6 +166,10 @@ export const en = {
   'add.securityNone': 'None',
   'add.imapRedetect': 'Detect again',
   'add.imapChecking': 'Connecting and verifying IMAP and SMTP settings...',
+  'add.imapNoPassword':
+    'The provider of this address does not let mail apps sign in with a password. For a Microsoft account, choose the full app or web mode above.',
+  'add.imapUnencrypted':
+    'Without encryption, others can read your password and your mail on the way. Choose SSL/TLS or STARTTLS if the server offers it.',
   'add.noKeyring':
     'No keyring was found on this system. Your sign-in is stored on this computer with weak protection only.',
   'add.waitingTitle': 'Continue in your browser',
