@@ -30,6 +30,7 @@ import {
   type HostServices,
   type ListFilter,
   type ListOptions,
+  type MailtoDraft,
   type MessageFilter,
   type MoveRole,
   type NewFile,
@@ -136,6 +137,17 @@ function draftContent(value: unknown): DraftContent {
     bcc: check.addressList(input.bcc, 'bcc', MAX_RECIPIENTS),
     subject: check.text(input.subject, 'subject', 2000),
     text: check.text(input.text, 'text', MAX_DRAFT_TEXT),
+  };
+}
+
+function mailtoDraft(value: unknown): MailtoDraft {
+  const input = check.record(value, 'mailto');
+  return {
+    to: check.addressList(input.to, 'mailto.to', MAX_RECIPIENTS),
+    cc: check.addressList(input.cc, 'mailto.cc', MAX_RECIPIENTS),
+    bcc: check.addressList(input.bcc, 'mailto.bcc', MAX_RECIPIENTS),
+    subject: check.text(input.subject, 'mailto.subject', 2000),
+    body: check.text(input.body, 'mailto.body', MAX_DRAFT_TEXT),
   };
 }
 
@@ -387,7 +399,11 @@ export function createCore(options: CoreOptions) {
         const kind = check.oneOf(input.kind, 'kind', DRAFT_KINDS);
         const created = store.createDraft(
           kind === 'new'
-            ? { kind, accountId: check.id(input.accountId, 'accountId') }
+            ? {
+                kind,
+                accountId: check.id(input.accountId, 'accountId'),
+                ...(input.mailto !== undefined && { mailto: mailtoDraft(input.mailto) }),
+              }
             : { kind, messageId: check.id(input.messageId, 'messageId') },
           Date.now(),
           store.getSetting(`${UI_SETTINGS}${COMPOSE_FORMAT_SETTING}`) === 'text',

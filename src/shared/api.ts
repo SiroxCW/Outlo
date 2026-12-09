@@ -91,6 +91,15 @@ export interface Message extends MessageSummary {
 export type DraftKind = 'new' | 'reply' | 'replyAll' | 'forward';
 export type ResponseKind = Exclude<DraftKind, 'new'>;
 
+// What a mailto: link asks to put into a new mail.
+export interface MailtoDraft {
+  to: Address[];
+  cc: Address[];
+  bcc: Address[];
+  subject: string;
+  body: string;
+}
+
 // What the user edits in a draft.
 export interface DraftContent {
   to: Address[];
@@ -372,7 +381,9 @@ export type CoreRequests = {
   // Starts a draft: a new message of an account, or an answer to or forward of a message.
   // Returns the ID of the draft, or null when the account has no Drafts folder.
   'drafts.create': {
-    params: { kind: 'new'; accountId: number } | { kind: ResponseKind; messageId: number };
+    params:
+      | { kind: 'new'; accountId: number; mailto?: MailtoDraft }
+      | { kind: ResponseKind; messageId: number };
     result: number | null;
   };
   // Opens a draft in the editor, also one written elsewhere. Null when it is no draft (any
@@ -667,6 +678,8 @@ export interface WindowBridge {
   print(page: string): Promise<PrintResult>;
   // The unread mail of the inboxes, shown on the app's icon by taskbars and docks that can.
   setUnreadCount(count: number): void;
+  // A mailto: link clicked in the app, to open a new mail with its fields filled in.
+  onOpenMailto(listener: (mailto: MailtoDraft) => void): () => void;
 }
 
 // What the preload script exposes to the UI as window.outlo.
@@ -700,6 +713,7 @@ export const WINDOW_SET_COLORS = 'window:set-colors';
 export const WINDOW_SET_THEME = 'window:set-theme';
 export const WINDOW_PRINT = 'window:print';
 export const WINDOW_SET_UNREAD = 'window:set-unread';
+export const WINDOW_OPEN_MAILTO = 'window:open-mailto';
 export const ACCOUNTS_ADD_MICROSOFT = 'accounts:add-microsoft';
 export const ACCOUNTS_ADD_WEB = 'accounts:add-web';
 export const ACCOUNTS_DISCOVER_IMAP = 'accounts:discover-imap';

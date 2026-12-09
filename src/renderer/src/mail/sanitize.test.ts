@@ -224,14 +224,18 @@ describe('prepareMail with plain text', () => {
     expect(body.querySelector('script')).toBeNull();
   });
 
-  it('turns web addresses into links, without the punctuation after them', () => {
+  it('turns web and mailto addresses into links, without the punctuation after them', () => {
     const body = text(
-      'See https://example.com/a?b=1&c=2. Or (http://x.example/y), not ftp://z.example',
+      'See https://example.com/a?b=1&c=2. Or (http://x.example/y), mailto:ann@example.com, not ftp://z.example',
     );
     const links = [...body.querySelectorAll('a')].map((link) => link.getAttribute('href'));
-    expect(links).toEqual(['https://example.com/a?b=1&c=2', 'http://x.example/y']);
+    expect(links).toEqual([
+      'https://example.com/a?b=1&c=2',
+      'http://x.example/y',
+      'mailto:ann@example.com',
+    ]);
     expect(body.textContent).toBe(
-      'See https://example.com/a?b=1&c=2. Or (http://x.example/y), not ftp://z.example',
+      'See https://example.com/a?b=1&c=2. Or (http://x.example/y), mailto:ann@example.com, not ftp://z.example',
     );
     expect(body.querySelector('a')?.getAttribute('target')).toBe('_blank');
   });

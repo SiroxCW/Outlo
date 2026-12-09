@@ -25,6 +25,7 @@ import {
   WEB_SHOW,
   WEB_SNAPSHOT,
   WINDOW_GET_TITLE_BAR,
+  WINDOW_OPEN_MAILTO,
   WINDOW_PRINT,
   WINDOW_SET_COLORS,
   WINDOW_SET_THEME,
@@ -32,6 +33,7 @@ import {
   WINDOW_SET_UNREAD,
   type CoreEvents,
   type CoreRequests,
+  type MailtoDraft,
   type NoticeTarget,
   type OutloBridge,
   type WebModule,
@@ -68,6 +70,11 @@ const bridge: OutloBridge = {
     setTheme: (theme) => ipcRenderer.send(WINDOW_SET_THEME, theme),
     print: (page) => ipcRenderer.invoke(WINDOW_PRINT, page),
     setUnreadCount: (count) => ipcRenderer.send(WINDOW_SET_UNREAD, count),
+    onOpenMailto: (listener) => {
+      const handler = (_event: unknown, mailto: MailtoDraft) => listener(mailto);
+      ipcRenderer.on(WINDOW_OPEN_MAILTO, handler);
+      return () => void ipcRenderer.removeListener(WINDOW_OPEN_MAILTO, handler);
+    },
   },
   accounts: {
     addMicrosoft: () => ipcRenderer.invoke(ACCOUNTS_ADD_MICROSOFT),

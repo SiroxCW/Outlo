@@ -1,5 +1,6 @@
 import { shell, type Session, type WebContents } from 'electron';
-import { isSafeExternalUrl } from '@shared/links';
+import { WINDOW_OPEN_MAILTO } from '@shared/api';
+import { isSafeExternalUrl, parseMailtoUrl } from '@shared/links';
 import { DEV_CONTENT_SECURITY_POLICY } from './csp';
 import { isDevServer, isRendererUrl, rendererUrl } from './renderer-site';
 
@@ -23,13 +24,26 @@ export function hardenSession(session: Session): void {
   }
 }
 
+function openMailto(contents: WebContents, url: string): boolean {
+  const mailto = parseMailtoUrl(url);
+  if (!mailto) return false;
+  if (isRendererUrl(contents.getURL())) contents.send(WINDOW_OPEN_MAILTO, mailto);
+  return true;
+}
+
 export function hardenWebContents(contents: WebContents): void {
   contents.on('will-navigate', (event, url) => {
-    if (!isRendererUrl(url)) event.preventDefault();
+    if (isRendererUrl(url)) return;
+    event.preventDefault();
+    openMailto(contents, url);
+  });
+
+  contents.on('will-frame-navigate', (details) => {
+    if (openMailto(contents, details.url)) details.preventDefault();
   });
 
   contents.setWindowOpenHandler(({ url }) => {
-    if (isSafeExternalUrl(url)) void shell.openExternal(url);
+    if (!openMailto(contents, url) && isSafeExternalUrl(url)) void shell.openExternal(url);
     return { action: 'deny' };
   });
 

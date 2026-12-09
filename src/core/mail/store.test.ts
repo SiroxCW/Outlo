@@ -1182,6 +1182,45 @@ describe('drafts', () => {
     expect(folder(drafts).totalCount).toBe(1);
   });
 
+  it('prefills a new draft from a mailto link in HTML or plain text, with signature', () => {
+    const sig = store.saveSignature({ accountId, name: 'Sig', html: '<p>Alex</p>' })!;
+    store.setSignatureDefaults(accountId, sig, null);
+    const mailto = {
+      to: [anna],
+      cc: [ben],
+      bcc: [cara],
+      subject: 'Hello',
+      body: 'Line 1\n<tag>',
+    };
+
+    const htmlId = store.createDraft({ kind: 'new', accountId, mailto }, 5_000)!.id;
+    expect(store.getDraft(htmlId)).toMatchObject({
+      kind: 'new',
+      to: [anna],
+      cc: [ben],
+      bcc: [cara],
+      subject: 'Hello',
+      text: '<p>Line 1</p><p>&lt;tag&gt;</p><p></p><p>Alex</p>',
+      plainText: false,
+    });
+    expect(store.getDraftToSend(htmlId)).toMatchObject({ bcc: [cara] });
+
+    const plainId = store.createDraft({ kind: 'new', accountId, mailto }, 5_000, true)!.id;
+    expect(store.getDraft(plainId)).toMatchObject({
+      kind: 'new',
+      to: [anna],
+      cc: [ben],
+      bcc: [cara],
+      subject: 'Hello',
+      text: 'Line 1\n<tag>\n\nAlex',
+      plainText: true,
+    });
+
+    // An untouched mailto draft is still removed when closed without edits.
+    expect(store.closeDraft(htmlId)).toEqual([drafts]);
+    expect(store.getDraft(htmlId)).toBeNull();
+  });
+
   it('answers all in the conversation of the message and quotes it, without the user', () => {
     const threadId = store.insertThread(accountId);
     const source = add({ threadId, from: anna, to: [me, ben], cc: [cara, me] });

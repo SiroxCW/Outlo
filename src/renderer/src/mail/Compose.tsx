@@ -476,8 +476,13 @@ function DraftEditor({
           }),
         ],
     content: plain ? plainTextToHtml(draft.text) : draft.text,
-    // Answers start in the text, a new mail in the To line.
-    autofocus: draft.kind === 'reply' || draft.kind === 'replyAll' ? 'start' : false,
+    // Answers start in the text, a new mail in the first empty line (To, subject, then text).
+    autofocus:
+      draft.kind === 'reply' ||
+      draft.kind === 'replyAll' ||
+      (draft.to.length > 0 && draft.subject !== '')
+        ? 'start'
+        : false,
     editorProps: {
       attributes: { 'aria-label': t('compose.text'), role: 'textbox' },
       // Pictures in pasted or dropped HTML become pictures of the mail. In plain text, pasted
@@ -960,7 +965,7 @@ function DraftEditor({
           label={t('compose.to')}
           value={values.to}
           onChange={(value) => setField('to', value)}
-          autoFocus={draft.kind === 'new' || draft.kind === 'forward'}
+          autoFocus={(draft.kind === 'new' || draft.kind === 'forward') && draft.to.length === 0}
           ownAddresses={ownAddresses}
           suggest={suggestPeople}
         >
@@ -1007,6 +1012,11 @@ function DraftEditor({
           className={styles.subject}
           placeholder={t('compose.subject')}
           aria-label={t('compose.subject')}
+          autoFocus={
+            (draft.kind === 'new' || draft.kind === 'forward') &&
+            draft.to.length > 0 &&
+            draft.subject === ''
+          }
           value={values.subject}
           onChange={(event) => setField('subject', event.target.value)}
         />

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isSafeExternalUrl, toLinkUrl } from './links';
+import { isSafeExternalUrl, parseMailtoUrl, toLinkUrl } from './links';
 
 describe('isSafeExternalUrl', () => {
   it.each(['https://example.com/a?b=c', 'http://example.com', 'mailto:someone@example.com'])(
@@ -20,6 +20,73 @@ describe('isSafeExternalUrl', () => {
     '',
   ])('blocks %s', (url) => {
     expect(isSafeExternalUrl(url)).toBe(false);
+  });
+});
+
+describe('parseMailtoUrl', () => {
+  it('parses a plain address and multiple recipients', () => {
+    expect(parseMailtoUrl('mailto:anna@example.com')).toEqual({
+      to: [{ name: '', address: 'anna@example.com' }],
+      cc: [],
+      bcc: [],
+      subject: '',
+      body: '',
+    });
+    expect(parseMailtoUrl('MAILTO:anna@example.com,ben@example.com;cara@example.com')).toEqual({
+      to: [
+        { name: '', address: 'anna@example.com' },
+        { name: '', address: 'ben@example.com' },
+        { name: '', address: 'cara@example.com' },
+      ],
+      cc: [],
+      bcc: [],
+      subject: '',
+      body: '',
+    });
+  });
+
+  it('parses query fields, named addresses, plus signs and percent-encoding', () => {
+    const url =
+      'mailto:Anna%20Berg%20%3Canna+work@example.com%3E' +
+      '?TO=ben@example.com&cc=cara@example.com&bcc=dan@example.com' +
+      '&Subject=C%2B%2B%201+1&body=Line%201%0D%0ALine%202';
+    expect(parseMailtoUrl(url)).toEqual({
+      to: [
+        { name: 'Anna Berg', address: 'anna+work@example.com' },
+        { name: '', address: 'ben@example.com' },
+      ],
+      cc: [{ name: '', address: 'cara@example.com' }],
+      bcc: [{ name: '', address: 'dan@example.com' }],
+      subject: 'C++ 1+1',
+      body: 'Line 1\nLine 2',
+    });
+  });
+
+  it('handles empty mailto, stray percent signs, duplicates and invalid addresses', () => {
+    expect(parseMailtoUrl('mailto:')).toEqual({
+      to: [],
+      cc: [],
+      bcc: [],
+      subject: '',
+      body: '',
+    });
+    expect(
+      parseMailtoUrl(
+        'mailto:anna@example.com,not-an-address?to=ANNA@example.com&subject=50%25%20f%C3%BCr%20dich%0Anow&body=100% off',
+      ),
+    ).toEqual({
+      to: [{ name: '', address: 'anna@example.com' }],
+      cc: [],
+      bcc: [],
+      subject: '50% für dich now',
+      body: '100% off',
+    });
+  });
+
+  it('returns null for non-mailto URLs', () => {
+    expect(parseMailtoUrl('https://example.com')).toBeNull();
+    expect(parseMailtoUrl('javascript:alert(1)')).toBeNull();
+    expect(parseMailtoUrl('not a url')).toBeNull();
   });
 });
 

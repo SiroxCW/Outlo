@@ -23,8 +23,8 @@ const useStyles = makeStyles({
 
 // Mail content never becomes part of the app's own page. It is shown in a frame that may not
 // run scripts, load anything from the network or reach the page around it. The one thing it may
-// do is ask for a new window when a link is clicked: the app answers that by handing the address
-// to the system browser, and never opens a window.
+// do is ask for a new window when a link is clicked: the app opens mailto links as a new draft,
+// hands web addresses to the system browser, and never opens a window.
 //
 // fit: the frame is as tall as the mail, for messages that follow each other in a conversation.
 export function MessageBody({ page, fit = false }: { page: string; fit?: boolean }) {

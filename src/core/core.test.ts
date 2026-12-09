@@ -559,6 +559,33 @@ describe('core', () => {
     await expect(raw('drafts.setFormat', { id, plainText: true })).rejects.toThrow('content');
   });
 
+  it('creates a new draft prefilled from a mailto link and validates its fields', async () => {
+    const { client, raw, inbox } = await startSeeded();
+    const { accountId } = inbox;
+    const id = (await client.request('drafts.create', {
+      kind: 'new',
+      accountId,
+      mailto: {
+        to: [{ name: '', address: 'anna@example.com' }],
+        cc: [{ name: 'Ben', address: 'ben@example.com' }],
+        bcc: [],
+        subject: 'Meeting',
+        body: 'See you soon',
+      },
+    }))!;
+    expect(await client.request('drafts.open', { id })).toMatchObject({
+      kind: 'new',
+      to: [{ name: '', address: 'anna@example.com' }],
+      cc: [{ name: 'Ben', address: 'ben@example.com' }],
+      bcc: [],
+      subject: 'Meeting',
+      text: '<p>See you soon</p>',
+    });
+    await expect(
+      raw('drafts.create', { kind: 'new', accountId, mailto: 'anna@example.com' }),
+    ).rejects.toThrow('mailto');
+  });
+
   it('lists the categories of the demo and sets them on messages, and tells the UI', async () => {
     const { client, events, raw, inbox } = await startSeeded();
     const categories = await client.request('categories.list', undefined);

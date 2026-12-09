@@ -17,6 +17,7 @@ import type {
   ListEntry,
   ListFilter,
   ListOptions,
+  MailtoDraft,
   Message,
   MessageBody,
   MessageFilter,
@@ -32,7 +33,7 @@ import { MAX_CATEGORIES, MAX_CONVERSATION_SIZE, MAX_SIGNATURES, PICTURE_TYPES } 
 import { transaction, type Database } from '../db/database';
 import { categoryNames, type RemoteMessage } from '../graph/mapping';
 import type { RemoteCategory } from '../sync/categories';
-import { htmlToPlainText } from '@shared/plain-text';
+import { htmlToPlainText, plainTextToHtml } from '@shared/plain-text';
 import {
   buildQuote,
   convertDraft,
@@ -1277,7 +1278,9 @@ export class MailStore {
   // A draft in plain text when the user writes so, and an answer to a message in plain text
   // also, as Outlook answers in the format of the message.
   createDraft(
-    request: { kind: 'new'; accountId: number } | { kind: ResponseKind; messageId: number },
+    request:
+      | { kind: 'new'; accountId: number; mailto?: MailtoDraft }
+      | { kind: ResponseKind; messageId: number },
     now = Date.now(),
     plainText = false,
   ): { id: number; folderIds: number[] } | null {
@@ -1296,12 +1299,21 @@ export class MailStore {
     ).get(accountId);
     if (!account || !folder) return null;
 
-    let recipients: { to: Address[]; cc: Address[] } = { to: [], cc: [] };
+    let recipients: { to: Address[]; cc: Address[]; bcc: Address[] } = { to: [], cc: [], bcc: [] };
     let subject = '';
     let quote = '';
+    let initialBody = '';
     let sourceRemoteId: string | null = null;
-    if (source && request.kind !== 'new') {
-      recipients = responseRecipients(request.kind, source, account.email);
+    if (request.kind === 'new' && request.mailto) {
+      recipients = {
+        to: request.mailto.to,
+        cc: request.mailto.cc,
+        bcc: request.mailto.bcc,
+      };
+      subject = request.mailto.subject;
+      initialBody = request.mailto.body;
+    } else if (source && request.kind !== 'new') {
+      recipients = { ...responseRecipients(request.kind, source, account.email), bcc: [] };
       subject = responseSubject(request.kind, source.subject);
       quote = buildQuote(source, source.body, source.preview);
       sourceRemoteId = this.getRemoteMessage(source.id)?.remoteId ?? null;
@@ -1315,8 +1327,19 @@ export class MailStore {
     const plain = plainText || source?.body?.contentType === 'text';
     if (plain) quote = htmlToPlainText(quote);
     let text = '';
-    if (signature && plain) text = `\n\n${htmlToPlainText(signature.html as string)}`;
-    else if (signature) text = SIGNATURE_GAP + (signature.html as string);
+    if (plain) {
+      const sig = signature ? htmlToPlainText(signature.html as string) : '';
+      if (initialBody && sig) text = `${initialBody}\n\n${sig}`;
+      else if (sig) text = `\n\n${sig}`;
+      else text = initialBody;
+    } else {
+      const bodyHtml = initialBody ? plainTextToHtml(initialBody) : '';
+      const sig = signature ? (signature.html as string) : '';
+      if (bodyHtml && sig) text = `${bodyHtml}<p></p>${sig}`;
+      else if (sig) text = SIGNATURE_GAP + sig;
+      else text = bodyHtml;
+    }
+    const bccJson = JSON.stringify(recipients.bcc);
     return this.transaction(() => {
       const id = this.insertMessage({
         accountId,
@@ -1325,7 +1348,8 @@ export class MailStore {
         subject,
         preview: draftPreview(text, quote, plain),
         from: { name: account.displayName, address: account.email },
-        ...recipients,
+        to: recipients.to,
+        cc: recipients.cc,
         receivedAt: now,
         isRead: true,
         isFlagged: false,
@@ -1335,18 +1359,21 @@ export class MailStore {
         isDraft: true,
       });
       // A round that reads the folder from the start meanwhile must not take it for gone.
-      this.sql('UPDATE messages SET sync_round = ? WHERE id = ?').run(
+      this.sql('UPDATE messages SET sync_round = ?, bcc_recipients = ? WHERE id = ?').run(
         folder.sync_round as number,
+        bccJson,
         id,
       );
       this.sql(
-        `INSERT INTO drafts (message_id, kind, source_id, source_remote_id, text, quote, format)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO drafts (message_id, kind, source_id, source_remote_id, bcc_recipients, text,
+           quote, format)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         id,
         request.kind,
         source?.id ?? null,
         sourceRemoteId,
+        bccJson,
         text,
         quote,
         plain ? 'text' : 'html',

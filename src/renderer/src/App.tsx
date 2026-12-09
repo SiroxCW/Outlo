@@ -24,6 +24,7 @@ import {
   type CoreRequests,
   type FolderRole,
   type ListFilter,
+  type MailtoDraft,
   type MessageFilter,
   type MessageSummary,
   type MoveRole,
@@ -380,6 +381,27 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
     if (id !== null) setSelection({ id, child: false });
   };
   const respond = (kind: ResponseKind, messageId: number) => void startDraft({ kind, messageId });
+  // A mailto: link writes from the account of the open message, or else the writing account.
+  const openMailto = (mailto: MailtoDraft) => {
+    const candidates = [
+      message?.accountId,
+      writingAccountId,
+      ...mailAccounts.map((entry) => entry.id),
+    ];
+    const accountId = candidates.find(
+      (id) =>
+        id !== undefined &&
+        folders.some((entry) => entry.accountId === id && entry.role === 'drafts'),
+    );
+    if (accountId === undefined) return;
+    setChosenWebAccountId(undefined);
+    void startDraft({ kind: 'new', accountId, mailto });
+  };
+  const openMailtoRef = useRef(openMailto);
+  useEffect(() => {
+    openMailtoRef.current = openMailto;
+  });
+  useEffect(() => window.outlo.window.onOpenMailto((mailto) => openMailtoRef.current(mailto)), []);
 
   // What can be done with the open message, for the ribbon and the keys. Deleting in Deleted
   // Items would delete for good, which is not offered yet.
