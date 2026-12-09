@@ -6,6 +6,9 @@ const MAX_SUBJECT_LENGTH = 2000;
 const MAX_ADDRESS_LENGTH = 320;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS = /[\x00-\x1f\x7f]/g;
+// All of them but the tab and the line break, which a text may have.
+// eslint-disable-next-line no-control-regex
+const TEXT_CONTROL_CHARS = /[\x00-\x08\x0b-\x1f\x7f]/g;
 
 // Only these may be handed to the system. Anything else (file:, javascript:, custom schemes) is dropped.
 export function isSafeExternalUrl(url: string): boolean {
@@ -85,7 +88,11 @@ export function parseMailtoUrl(url: string): MailtoDraft | null {
           .trim()
           .slice(0, MAX_SUBJECT_LENGTH);
       } else if (key === 'body' && body === '') {
-        body = decodePercent(value).replace(/\r\n?/g, '\n').slice(0, MAX_DRAFT_TEXT);
+        // The text goes into a mail. What no keyboard writes has no place in it.
+        body = decodePercent(value)
+          .replace(/\r\n?/g, '\n')
+          .replace(TEXT_CONTROL_CHARS, '')
+          .slice(0, MAX_DRAFT_TEXT);
       }
     }
   }

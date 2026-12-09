@@ -1070,7 +1070,6 @@ function DraftEditor({
           value={values.to}
           onChange={(value) => setField('to', value)}
           autoFocus={(draft.kind === 'new' || draft.kind === 'forward') && draft.to.length === 0}
-          ownAddresses={ownAddresses}
           suggest={suggestPeople}
         >
           {!showCc && (
@@ -1099,7 +1098,6 @@ function DraftEditor({
             label={t('compose.cc')}
             value={values.cc}
             onChange={(value) => setField('cc', value)}
-            ownAddresses={ownAddresses}
             suggest={suggestPeople}
           />
         )}
@@ -1108,7 +1106,6 @@ function DraftEditor({
             label={t('compose.bcc')}
             value={values.bcc}
             onChange={(value) => setField('bcc', value)}
-            ownAddresses={ownAddresses}
             suggest={suggestPeople}
           />
         )}

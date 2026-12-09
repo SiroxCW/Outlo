@@ -83,6 +83,19 @@ describe('parseMailtoUrl', () => {
     });
   });
 
+  it('takes control characters out of the text, but keeps its lines and tabs', () => {
+    const url =
+      'mailto:ann@example.com?subject=Hi%00%1B%0D%0ABcc:%20x@example.com' +
+      '&body=one%00two%1B[31m%0Cthree%0D%0Afour%09five%7F%0Bsix%0Dseven';
+    expect(parseMailtoUrl(url)).toEqual({
+      to: [{ name: '', address: 'ann@example.com' }],
+      cc: [],
+      bcc: [],
+      subject: 'Hi Bcc: x@example.com',
+      body: 'onetwo[31mthree\nfour\tfivesix\nseven',
+    });
+  });
+
   it('returns null for non-mailto URLs', () => {
     expect(parseMailtoUrl('https://example.com')).toBeNull();
     expect(parseMailtoUrl('javascript:alert(1)')).toBeNull();

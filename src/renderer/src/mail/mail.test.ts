@@ -4,6 +4,7 @@ import { createDateGroups } from './dateGroups';
 import {
   conversationTopic,
   formatAddress,
+  formatRecipient,
   formatAddresses,
   formatListTime,
   formatSize,
@@ -161,6 +162,30 @@ describe('formatSize', () => {
     expect(formatSize(512)).toBe('512 B');
     expect(formatSize(20_480)).toBe('20 KB');
     expect(formatSize(3_145_728)).toBe('3.0 MB');
+  });
+});
+
+describe('formatRecipient', () => {
+  it('always shows the address a mail goes to, next to the name', () => {
+    expect(formatRecipient({ name: 'Anna Berg', address: 'anna@bluepeak.example' })).toBe(
+      'Anna Berg <anna@bluepeak.example>',
+    );
+    // A name that reads like another address does not hide the real one.
+    expect(
+      formatRecipient({ name: 'support@bank.example', address: 'attacker@evil.example' }),
+    ).toBe('support@bank.example <attacker@evil.example>');
+  });
+
+  it('shows the address once when there is no name, or the name is the address', () => {
+    expect(formatRecipient({ name: '', address: 'anna@bluepeak.example' })).toBe(
+      'anna@bluepeak.example',
+    );
+    expect(
+      formatRecipient({ name: ' Anna@Bluepeak.example ', address: 'anna@bluepeak.example' }),
+    ).toBe('anna@bluepeak.example');
+    // What the user typed that is no address yet.
+    expect(formatRecipient({ name: '', address: 'anna' })).toBe('anna');
+    expect(formatRecipient({ name: 'Anna', address: '' })).toBe('Anna');
   });
 });
 

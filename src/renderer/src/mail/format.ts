@@ -47,6 +47,16 @@ export function formatAddress(address: Address, showEmailFor?: ReadonlySet<strin
   return name;
 }
 
+// A recipient of a mail that is being written: always with the address, as that is where the
+// mail goes. A name alone could pass for another address, as in a mail link that names
+// "support@bank.example" for another address.
+export function formatRecipient(address: Address): string {
+  const name = address.name.trim();
+  const email = address.address.trim();
+  if (!name || name.toLowerCase() === email.toLowerCase()) return email;
+  return email ? `${name} <${email}>` : name;
+}
+
 export function formatAddresses(addresses: Address[], showEmailFor?: ReadonlySet<string>): string {
   return addresses.map((address) => formatAddress(address, showEmailFor)).join('; ');
 }
