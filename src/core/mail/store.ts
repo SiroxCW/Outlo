@@ -1318,27 +1318,10 @@ export class MailStore {
       quote = buildQuote(source, source.body, source.preview);
       sourceRemoteId = this.getRemoteMessage(source.id)?.remoteId ?? null;
     }
-    // The text starts with the signature the account chose, below an empty line to write on.
-    // Untouched, the draft still goes when it is closed.
-    const signature = this.sql(
-      `SELECT html FROM signatures WHERE account_id = ?
-         AND ${request.kind === 'new' ? 'for_new' : 'for_replies'} = 1 LIMIT 1`,
-    ).get(accountId);
     const plain = plainText || source?.body?.contentType === 'text';
     if (plain) quote = htmlToPlainText(quote);
-    let text = '';
-    if (plain) {
-      const sig = signature ? htmlToPlainText(signature.html as string) : '';
-      if (initialBody && sig) text = `${initialBody}\n\n${sig}`;
-      else if (sig) text = `\n\n${sig}`;
-      else text = initialBody;
-    } else {
-      const bodyHtml = initialBody ? plainTextToHtml(initialBody) : '';
-      const sig = signature ? (signature.html as string) : '';
-      if (bodyHtml && sig) text = `${bodyHtml}<p></p>${sig}`;
-      else if (sig) text = SIGNATURE_GAP + sig;
-      else text = bodyHtml;
-    }
+    // Untouched, the draft still goes when it is closed.
+    const text = this.draftStart(accountId, request.kind === 'new', plain, initialBody);
     const bccJson = JSON.stringify(recipients.bcc);
     return this.transaction(() => {
       const id = this.insertMessage({
@@ -1392,6 +1375,94 @@ export class MailStore {
       this.addCounts(folder.id as number, 1, 0);
       return { id, folderIds: this.threadFolders(id) };
     });
+  }
+
+  // The signature the account chose for new mail or for answers, as a draft in that format has
+  // it. Empty when it chose none.
+  private signatureOf(accountId: number, isNew: boolean, plain: boolean): string {
+    const signature = this.sql(
+      `SELECT html FROM signatures WHERE account_id = ?
+         AND ${isNew ? 'for_new' : 'for_replies'} = 1 LIMIT 1`,
+    ).get(accountId);
+    if (!signature) return '';
+    return plain ? htmlToPlainText(signature.html as string) : (signature.html as string);
+  }
+
+  // The text a draft starts with: the signature the account chose, below an empty line to write
+  // on, and above both what a mail link brought.
+  private draftStart(accountId: number, isNew: boolean, plain: boolean, initialBody = ''): string {
+    const sig = this.signatureOf(accountId, isNew, plain);
+    if (plain) {
+      if (initialBody && sig) return `${initialBody}\n\n${sig}`;
+      return sig ? `\n\n${sig}` : initialBody;
+    }
+    const bodyHtml = initialBody ? plainTextToHtml(initialBody) : '';
+    if (bodyHtml && sig) return `${bodyHtml}<p></p>${sig}`;
+    return sig ? SIGNATURE_GAP + sig : bodyHtml;
+  }
+
+  // A new mail is written from another account of the user. A draft is in the Drafts folder of
+  // its account and is sent by its provider, so it starts again there with all it has, and the
+  // one of the account before is thrown away. The signature follows the sender: a text nobody
+  // wrote in gives way to the start of the new account, and a text that still ends with the
+  // signature of the account before ends with the one of the new account instead. A signature
+  // the user changed or moved stays, as nothing tells it from the text. content is what the
+  // editor has.
+  // Null when the draft cannot change its account: an answer or forward belongs to the mailbox
+  // of its message, a file may be at the provider only, the draft may wait to be sent, and the
+  // account needs a Drafts folder.
+  changeDraftAccount(
+    id: number,
+    accountId: number,
+    content: DraftContent,
+    now = Date.now(),
+  ): { id: number; folderIds: number[] } | null {
+    const old = this.sql(
+      `SELECT d.kind, d.format, d.send_requested_at, m.account_id FROM drafts d
+       JOIN messages m ON m.id = d.message_id WHERE d.message_id = ?`,
+    ).get(id);
+    if (!old || old.kind !== 'new' || old.send_requested_at !== null) return null;
+    if (old.account_id === accountId) return { id, folderIds: [] };
+    const files = this.sql(
+      `SELECT a.name, a.content_type, a.is_inline, a.content_id, c.content FROM attachments a
+       LEFT JOIN attachment_contents c ON c.attachment_id = a.id
+       WHERE a.message_id = ? AND coalesce(a.pending, '') NOT IN ('remove', 'unused')
+       ORDER BY a.id`,
+    ).all(id);
+    if (files.some((file) => file.content === null)) return null;
+
+    const plain = old.format === 'text';
+    const created = this.createDraft({ kind: 'new', accountId }, now, plain);
+    if (!created) return null;
+    const folderIds = new Set(created.folderIds);
+    const blank = (text: string) =>
+      (plain ? text : /<img\b/i.test(text) ? text : htmlToPlainText(text)).trim() === '';
+    const before = old.account_id as number;
+    const start = this.draftStart(before, true, plain);
+    const signature = this.signatureOf(before, true, plain);
+    let text = content.text;
+    if (text === start || (blank(text) && blank(start))) {
+      text = this.draftStart(accountId, true, plain);
+    } else if (signature !== '' && text.endsWith(signature)) {
+      text = text.slice(0, -signature.length) + this.signatureOf(accountId, true, plain);
+    }
+    for (const folderId of this.saveDraft(created.id, { ...content, text }, now)) {
+      folderIds.add(folderId);
+    }
+    const toFile = (file: (typeof files)[number]): NewFile => ({
+      name: file.name as string,
+      contentType: file.content_type as string,
+      content: file.content as Uint8Array,
+    });
+    const attached = files.filter((file) => file.is_inline !== 1);
+    if (attached.length > 0) this.addAttachments(created.id, attached.map(toFile));
+    for (const file of files) {
+      if (file.is_inline === 1 && file.content_id !== null) {
+        this.addPicture(created.id, file.content_id as string, toFile(file));
+      }
+    }
+    for (const folderId of this.discardDraft(id, now)) folderIds.add(folderId);
+    return { id: created.id, folderIds: [...folderIds] };
   }
 
   getDraft(id: number): Draft | null {

@@ -32,6 +32,7 @@ import {
 import { isSafeExternalUrl } from '@shared/links';
 import { createLog } from '@shared/log';
 import { isDemoSession, requestCore } from './core-process';
+import { watchLinks } from './page-links';
 import { appWindow, isTrustedSender } from './renderer-site';
 import { isBadge, NO_BADGE, readBadge, type BadgeState } from './web-badge';
 import {
@@ -274,6 +275,7 @@ export function guardWebAccountContents(contents: WebContents): void {
     };
   });
   contents.on('will-attach-webview', (event) => event.preventDefault());
+  watchLinks(contents, openOutside);
 }
 
 // Seen while a page loads. Matches the cards of the app in its light and dark look.

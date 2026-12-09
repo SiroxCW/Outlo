@@ -84,6 +84,7 @@ import { SearchResults } from './mail/SearchResults';
 import { SignaturesDialog } from './mail/SignaturesDialog';
 import { useSendNotices } from './mail/SendNotices';
 import { AppBar } from './shell/AppBar';
+import { HoveredLink } from './shell/HoveredLink';
 import { Ribbon } from './shell/Ribbon';
 import { SettingsMenu } from './shell/SettingsMenu';
 import { useShortcuts } from './shell/shortcuts';
@@ -532,7 +533,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
   // The open message puts here how it is printed as shown, with the pictures the user loaded.
   const printRef = useRef<() => void>(undefined);
   const reading = {
-    showFrom: mailAccounts.length > 1 || (allInboxes && !searching),
+    senders: mailAccounts,
     ownAddresses,
     printRef,
     plainText: readPlain,
@@ -542,6 +543,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
       setSelection(sourceId === null ? undefined : { id: sourceId, child: false });
       if (sent) notices.sent(sent.id, sent.undoMs);
     },
+    onMoved: (id: number) => setSelection({ id, child: false }),
   };
 
   // An account in web mode is shown when the user picked it, or when there is no mail to show.
@@ -909,6 +911,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
           onClose={() => setMenu(undefined)}
         />
         {notices.toaster}
+        <HoveredLink />
       </CategoriesProvider>
     </FluentProvider>
   );

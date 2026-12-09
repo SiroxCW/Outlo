@@ -21,14 +21,18 @@ let sent: string;
 let drafts: string;
 let projects: string;
 
-function createSync(offline?: () => OfflineChoice): AccountSync {
+// from: another mailbox than the one of the tests, with a server of its own.
+function createSync(
+  offline?: () => OfflineChoice,
+  from: { graph: FakeGraph; accountId: number } = { graph, accountId },
+): AccountSync {
   const client = new GraphClient({
-    fetch: graph.fetch,
+    fetch: from.graph.fetch,
     getToken: () => token(),
     sleep: async () => {},
   });
   return new AccountSync({
-    accountId,
+    accountId: from.accountId,
     client,
     store,
     now: () => now,
@@ -1407,6 +1411,175 @@ describe('drafts written here', () => {
     await settle(sync);
     expect(graph.requests).toContain(`POST /me/messages/${remoteId}/move`);
     expect(posts()).toHaveLength(1);
+  });
+
+  describe('going on in another account', () => {
+    let other: number;
+    const file = { name: 'a.txt', contentType: 'text/plain', content: new Uint8Array([1, 2, 3]) };
+    const waits = (id: number) => {
+      const draft = store.getDraftToSend(id)!;
+      return {
+        accountId: draft.accountId,
+        remoteId: draft.remoteId,
+        saved: draft.savedVersion >= draft.version,
+        files: store.getDraft(id)!.attachments.map((entry) => `${entry.name}:${entry.state}`),
+      };
+    };
+
+    beforeEach(() => {
+      other = store.addAccount('imap', 'other-1', 'me@other.example', 'Me Other');
+      const base = { accountId: other, parentId: null, isFavorite: false };
+      store.insertFolder({ ...base, name: 'Drafts', role: 'drafts', sortOrder: 0 });
+    });
+
+    it('moves the draft the provider has to Deleted Items', async () => {
+      const sync = createSync();
+      await settle(sync);
+      const { id } = store.createDraft({ kind: 'new', accountId })!;
+      store.saveDraft(id, content('<p>Hello</p>'));
+      store.addAttachments(id, [file]);
+      await settle(sync);
+      const remoteId = remoteIdOf(id)!;
+      expect(store.getDraft(id)!.attachments.map((entry) => entry.state)).toEqual(['ready']);
+
+      const moved = store.changeDraftAccount(id, other, content('<p>Hello</p>'))!.id;
+      const fresh = { accountId: other, remoteId: null, saved: false, files: ['a.txt:uploading'] };
+      expect(waits(moved)).toEqual(fresh);
+      expect(subjects('Entwürfe')).toEqual([]);
+      expect(subjects('Gelöschte Elemente')).toEqual(['Plans']);
+
+      now += MINUTE;
+      await settle(sync);
+      expect(graph.requests).toContain(`POST /me/messages/${remoteId}/move`);
+      expect(posts()).toHaveLength(1);
+      // The sync of the account before leaves the new draft to its own provider.
+      expect(waits(moved)).toEqual(fresh);
+    });
+
+    it('sends from the mailbox of the chosen account, and from no other', async () => {
+      const work = new FakeGraph();
+      work.address = 'me@work.example';
+      for (const [name, wellKnown] of [
+        ['Inbox', 'inbox'],
+        ['Sent Items', 'sentitems'],
+        ['Drafts', 'drafts'],
+        ['Deleted Items', 'deleteditems'],
+      ] as const) {
+        work.addFolder(name, { wellKnown });
+      }
+      const workId = store.addAccount('graph', 'work-1', 'me@work.example', 'Me Work');
+      const home = createSync();
+      const office = createSync(undefined, { graph: work, accountId: workId });
+      await settle(home);
+      await settle(office);
+      const both = async () => {
+        await settle(home);
+        await settle(office);
+      };
+      const sends = (server: FakeGraph) =>
+        server.requests.filter((request) => /\/send(Mail)?$/.test(request)).length;
+
+      // The first mailbox has the draft, with a file, when the user chooses the other one.
+      const { id } = store.createDraft({ kind: 'new', accountId })!;
+      store.saveDraft(id, content('<p>Hello</p>'));
+      store.addAttachments(id, [file]);
+      await both();
+      const moved = store.changeDraftAccount(id, workId, content('<p>Hello</p>'))!.id;
+      expect(store.getDraft(moved)!.from).toEqual({ name: 'Me Work', address: 'me@work.example' });
+      expect(store.requestSend(id, now)).toBeNull();
+      expect(store.requestSend(moved, now)).not.toBeNull();
+      await both();
+      now += MINUTE;
+      await both();
+      expect([sends(graph), graph.sent.length]).toEqual([0, 0]);
+      expect([sends(work), work.sent.length]).toEqual([1, 1]);
+      expect(store.getMessage(moved)).toMatchObject({
+        accountId: workId,
+        isDraft: false,
+        from: { address: 'me@work.example' },
+      });
+      expect(subjects('Gelöschte Elemente')).toEqual(['Plans']);
+      expect(subjects('Gesendete Elemente')).toEqual([]);
+
+      // Chosen and sent in the same moment, before either mailbox heard of the draft.
+      const { id: quick } = store.createDraft({ kind: 'new', accountId })!;
+      store.saveDraft(quick, content('<p>Quick</p>', 'Quick'));
+      const quickMoved = store.changeDraftAccount(quick, workId, content('<p>Quick</p>', 'Quick'))!;
+      store.requestSend(quickMoved.id, now);
+      await both();
+      now += MINUTE;
+      await both();
+      expect([sends(graph), graph.sent.length]).toEqual([0, 0]);
+      expect([sends(work), work.sent.length]).toEqual([2, 2]);
+
+      // Back to the first mailbox: now that one sends, and the other does not again.
+      const { id: third } = store.createDraft({ kind: 'new', accountId: workId })!;
+      store.saveDraft(third, content('<p>Back</p>', 'Back'));
+      await both();
+      const back = store.changeDraftAccount(third, accountId, content('<p>Back</p>', 'Back'))!.id;
+      store.requestSend(back, now);
+      await both();
+      now += MINUTE;
+      await both();
+      expect([sends(graph), graph.sent.length]).toEqual([1, 1]);
+      expect([sends(work), work.sent.length]).toEqual([2, 2]);
+    });
+
+    it('moves a draft there that was being made at that moment', async () => {
+      const sync = createSync();
+      await settle(sync);
+      const { id } = store.createDraft({ kind: 'new', accountId })!;
+      store.saveDraft(id, content('<p>Hello</p>'));
+      store.addAttachments(id, [file]);
+      let moved = 0;
+      graph.intercept = (url, method) => {
+        if (method === 'POST' && url.pathname.endsWith('/me/messages')) {
+          graph.intercept = undefined;
+          moved = store.changeDraftAccount(id, other, content('<p>Hello</p>'))!.id;
+        }
+        return undefined;
+      };
+      await settle(sync);
+      expect(graph.requests.filter((request) => request.endsWith('/move'))).toHaveLength(1);
+      expect(graph.requests.filter((request) => request.includes('/attachments'))).toEqual([]);
+      expect(waits(moved)).toEqual({
+        accountId: other,
+        remoteId: null,
+        saved: false,
+        files: ['a.txt:uploading'],
+      });
+
+      now += 6 * MINUTE;
+      await settle(sync);
+      expect(subjects('Entwürfe')).toEqual([]);
+      expect(subjects('Gelöschte Elemente')).toEqual(['Plans']);
+    });
+
+    it('leaves a file alone that was going up at that moment', async () => {
+      const sync = createSync();
+      await settle(sync);
+      const { id } = store.createDraft({ kind: 'new', accountId })!;
+      store.saveDraft(id, content('<p>Hello</p>'));
+      await settle(sync);
+      store.addAttachments(id, [file]);
+      let moved = 0;
+      graph.intercept = (url, method) => {
+        if (method === 'POST' && url.pathname.endsWith('/attachments')) {
+          graph.intercept = undefined;
+          moved = store.changeDraftAccount(id, other, content('<p>Hello</p>'))!.id;
+        }
+        return undefined;
+      };
+      await settle(sync);
+      expect(moved).toBeGreaterThan(0);
+      expect(waits(moved)).toEqual({
+        accountId: other,
+        remoteId: null,
+        saved: false,
+        files: ['a.txt:uploading'],
+      });
+      expect(subjects('Gelöschte Elemente')).toEqual(['Plans']);
+    });
   });
 
   it('sends a draft thrown away while it was being made to Deleted Items there too', async () => {

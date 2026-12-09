@@ -59,10 +59,11 @@ function renderReading(ownAddresses?: ReadonlySet<string>) {
         createElement(ReadingPane, {
           open: { message: MESSAGE, textState: 'ready', retryText: () => undefined },
           dark: false,
-          showFrom: true,
+          senders: [],
           ownAddresses,
           onRespond: () => undefined,
           onClosed: () => undefined,
+          onMoved: () => undefined,
         }),
       ),
     );
@@ -129,10 +130,11 @@ describe('ConversationPane own email display', () => {
               [10, 'Inbox'],
               [11, 'Sent Items'],
             ]),
-            showFrom: true,
+            senders: [],
             ownAddresses,
             onRespond: () => undefined,
             onClosed: () => undefined,
+            onMoved: () => undefined,
           }),
         ),
       );

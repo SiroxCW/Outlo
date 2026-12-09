@@ -606,6 +606,59 @@ describe('categories', () => {
 });
 
 describe('drafts', () => {
+  it('moves the copy at the server to the trash when a draft goes on in another account', async () => {
+    const other = store.addAccount('graph', 'other-1', 'me@other.example', 'Me Other');
+    const base = { accountId: other, parentId: null, isFavorite: false };
+    store.insertFolder({ ...base, name: 'Drafts', role: 'drafts', sortOrder: 0 });
+    const content = { to: [ann], cc: [], bcc: [], subject: 'Greetings', text: '<p>Hi Ann</p>' };
+    const file = { name: 'a.txt', contentType: 'text/plain', content: new Uint8Array([1, 2, 3]) };
+    const waits = (id: number) => {
+      const draft = store.getDraftToSend(id)!;
+      return {
+        accountId: draft.accountId,
+        remoteId: draft.remoteId,
+        saved: draft.savedVersion >= draft.version,
+        files: store.getDraft(id)!.attachments.map((entry) => `${entry.name}:${entry.state}`),
+      };
+    };
+    const fresh = { accountId: other, remoteId: null, saved: false, files: ['a.txt:uploading'] };
+    const sync = createSync();
+    await settle(sync);
+
+    // The server has it.
+    const first = writeDraft();
+    store.addAttachments(first, [file]);
+    await settle(sync);
+    expect(imap.messages('Drafts')).toHaveLength(1);
+    const moved = store.changeDraftAccount(first, other, content, now)!.id;
+    expect(waits(moved)).toEqual(fresh);
+    await settle(sync);
+    expect(imap.messages('Drafts')).toHaveLength(0);
+    expect(imap.messages('Trash')).toHaveLength(1);
+    expect(waits(moved)).toEqual(fresh);
+
+    // The server is taking it at that moment.
+    now += MINUTE;
+    const second = writeDraft();
+    store.addAttachments(second, [file]);
+    let later = 0;
+    imap.fail = (command) => {
+      if (command === 'append Drafts' && later === 0) {
+        later = store.changeDraftAccount(second, other, content, now)!.id;
+      }
+      return undefined;
+    };
+    await settle(sync);
+    imap.fail = undefined;
+    expect(later).toBeGreaterThan(0);
+    now += 6 * MINUTE;
+    await settle(sync);
+    expect(imap.messages('Drafts')).toHaveLength(0);
+    expect(imap.messages('Trash')).toHaveLength(2);
+    expect(subjects('drafts')).toEqual([]);
+    expect(waits(later)).toEqual(fresh);
+  });
+
   it('keeps one copy of a draft at the server, with its files, and comes to rest', async () => {
     const sync = createSync();
     await settle(sync);

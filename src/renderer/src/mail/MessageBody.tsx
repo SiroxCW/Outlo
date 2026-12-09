@@ -1,5 +1,6 @@
 import { makeStyles } from '@fluentui/react-components';
 import { useEffect, useRef, useState } from 'react';
+import { forgetHoveredLink } from '../shell/hoveredLinkSignal';
 
 const MIN_HEIGHT = 48;
 // Room for a scroll bar when a mail is wider than the pane.
@@ -29,6 +30,8 @@ const useStyles = makeStyles({
 // fit: the frame is as tall as the mail, for messages that follow each other in a conversation.
 export function MessageBody({ page, fit = false }: { page: string; fit?: boolean }) {
   const styles = useStyles();
+  // The address of a link in this mail must not stay when the mail is gone.
+  useEffect(() => forgetHoveredLink, [page]);
   if (fit) return <FittedBody page={page} />;
   return <iframe className={styles.frame} sandbox="allow-popups" srcDoc={page} title="Message" />;
 }

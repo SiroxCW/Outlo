@@ -25,6 +25,7 @@ import {
   WEB_SHOW,
   WEB_SNAPSHOT,
   WINDOW_GET_TITLE_BAR,
+  WINDOW_LINK_HOVERED,
   WINDOW_OPEN_MAILTO,
   WINDOW_PRINT,
   WINDOW_SET_COLORS,
@@ -74,6 +75,11 @@ const bridge: OutloBridge = {
       const handler = (_event: unknown, mailto: MailtoDraft) => listener(mailto);
       ipcRenderer.on(WINDOW_OPEN_MAILTO, handler);
       return () => void ipcRenderer.removeListener(WINDOW_OPEN_MAILTO, handler);
+    },
+    onLinkHovered: (listener) => {
+      const handler = (_event: unknown, url: string) => listener(url);
+      ipcRenderer.on(WINDOW_LINK_HOVERED, handler);
+      return () => void ipcRenderer.removeListener(WINDOW_LINK_HOVERED, handler);
     },
   },
   accounts: {

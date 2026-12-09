@@ -296,6 +296,7 @@ export const en = {
   'compose.savedAt': 'Draft saved at',
   'compose.saveFailed': 'The draft could not be saved.',
   'compose.from': 'From',
+  'compose.senderNotChanged': 'This draft cannot be sent from another account.',
   'compose.to': 'To',
   'compose.cc': 'Cc',
   'compose.suggestions': 'Suggested people',

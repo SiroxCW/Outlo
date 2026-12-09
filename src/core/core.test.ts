@@ -266,6 +266,94 @@ describe('core', () => {
     expect(await client.request('drafts.unsend', { id })).toBe(false);
   });
 
+  it('sends a new mail from the account chosen as its sender, and from no other', async () => {
+    const { client, folders, raw } = await startSeeded();
+    const [first, second, third] = await client.request('accounts.list', undefined);
+    const sentOf = (accountId: number) =>
+      folders.find((folder) => folder.role === 'sent' && folder.accountId === accountId)!.id;
+    const newest = async (folderId: number) =>
+      (await client.request('messages.list', { folderId, filter: 'all', offset: 0, limit: 1 }))
+        .messages[0];
+    const anna = { name: 'Anna', address: 'anna@bluepeak.example' };
+    const content = { to: [anna], cc: [], bcc: [], subject: 'Which sender', text: '<p>Hi</p>' };
+    const create = async () =>
+      (await client.request('drafts.create', { kind: 'new', accountId: first!.id }))!;
+    const setAccount = (id: number, accountId: number) =>
+      client.request('drafts.setAccount', { id, accountId, content });
+    const send = (id: number) => client.request('drafts.send', { id, content });
+    const sentBefore = await Promise.all(
+      [first!, second!, third!].map((account) => newest(sentOf(account.id))),
+    );
+    await client.request('settings.set', { key: 'ui.undoSend', value: '0' });
+
+    // Chosen, then sent: it goes from the chosen account. What is left of the draft of the
+    // account before cannot be sent, whatever asks for it.
+    const id = await create();
+    const moved = (await setAccount(id, second!.id))!;
+    expect(moved.id).not.toBe(id);
+    expect(moved).toMatchObject({
+      accountId: second!.id,
+      from: { address: second!.email },
+      to: [anna],
+      subject: 'Which sender',
+    });
+    expect(await client.request('drafts.open', { id })).toBeNull();
+    expect(await send(id)).toEqual({ status: 'refused', reason: 'gone' });
+    expect(await send(moved.id)).toEqual({ status: 'sending', undoMs: 0 });
+    expect(await newest(sentOf(second!.id))).toMatchObject({
+      id: moved.id,
+      accountId: second!.id,
+      from: { address: second!.email },
+      subject: 'Which sender',
+    });
+    expect(await newest(sentOf(first!.id))).toEqual(sentBefore[0]);
+    expect(await newest(sentOf(third!.id))).toEqual(sentBefore[2]);
+
+    // Chosen twice and back: the last choice counts.
+    const back = (await setAccount((await setAccount(await create(), third!.id))!.id, first!.id))!;
+    expect(back).toMatchObject({ accountId: first!.id, from: { address: first!.email } });
+    expect(await send(back.id)).toEqual({ status: 'sending', undoMs: 0 });
+    expect(await newest(sentOf(first!.id))).toMatchObject({
+      id: back.id,
+      from: { address: first!.email },
+    });
+    expect(await newest(sentOf(third!.id))).toEqual(sentBefore[2]);
+
+    // A mail on its way out keeps its sender: the choice comes too late and says so. Taken
+    // back, it can change its sender again.
+    await client.request('settings.set', { key: 'ui.undoSend', value: '5' });
+    const late = await create();
+    expect(await send(late)).toEqual({ status: 'sending', undoMs: 5000 });
+    expect(await setAccount(late, second!.id)).toBeNull();
+    expect((await client.request('messages.get', { id: late }))!.accountId).toBe(first!.id);
+    expect(await client.request('drafts.unsend', { id: late })).toBe(true);
+    const after = (await setAccount(late, second!.id))!;
+    expect(after).toMatchObject({ accountId: second!.id, from: { address: second!.email } });
+    expect(await client.request('drafts.unsend', { id: late })).toBe(false);
+    expect(await send(late)).toEqual({ status: 'refused', reason: 'gone' });
+
+    // An answer stays with the mailbox of its message, and an account that does not exist
+    // changes nothing.
+    const source = (
+      await client.request('messages.list', {
+        folderId: folders.find((folder) => folder.role === 'inbox')!.id,
+        filter: 'all',
+        offset: 0,
+        limit: 1,
+      })
+    ).messages[0]!;
+    const reply = (await client.request('drafts.create', { kind: 'reply', messageId: source.id }))!;
+    expect(await setAccount(reply, second!.id)).toBeNull();
+    expect(await setAccount(after.id, 999)).toBeNull();
+    expect((await client.request('drafts.open', { id: after.id }))!.accountId).toBe(second!.id);
+    await expect(
+      raw('drafts.setAccount', { id: after.id, accountId: 'x', content }),
+    ).rejects.toThrow();
+    await expect(
+      raw('drafts.setAccount', { id: after.id, accountId: first!.id }),
+    ).rejects.toThrow();
+  });
+
   it('brings one new message to the first inbox of the demo when asked for news', async () => {
     const { client, events, inbox } = await startSeeded();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });

@@ -397,6 +397,13 @@ export type CoreRequests = {
     params: { id: number; plainText: boolean; content: DraftContent };
     result: Draft | null;
   };
+  // Writes a new mail from another account of the user. The draft starts again in the Drafts
+  // folder of that account with what the editor has, so the result is another draft: the one
+  // to go on with. Null when this draft cannot change its account, as an answer cannot.
+  'drafts.setAccount': {
+    params: { id: number; accountId: number; content: DraftContent };
+    result: Draft | null;
+  };
   // The editor closed, with what it had not saved yet. A draft nobody wrote in is removed.
   'drafts.close': { params: { id: number; content?: DraftContent }; result: undefined };
   // Throws a draft away: to Deleted Items, or for good when the provider never had it.
@@ -680,6 +687,9 @@ export interface WindowBridge {
   setUnreadCount(count: number): void;
   // A mailto: link clicked in the app, to open a new mail with its fields filled in.
   onOpenMailto(listener: (mailto: MailtoDraft) => void): () => void;
+  // The address of the link under the mouse, or of the one the keys moved to. Empty when there
+  // is none.
+  onLinkHovered(listener: (url: string) => void): () => void;
 }
 
 // What the preload script exposes to the UI as window.outlo.
@@ -714,6 +724,7 @@ export const WINDOW_SET_THEME = 'window:set-theme';
 export const WINDOW_PRINT = 'window:print';
 export const WINDOW_SET_UNREAD = 'window:set-unread';
 export const WINDOW_OPEN_MAILTO = 'window:open-mailto';
+export const WINDOW_LINK_HOVERED = 'window:link-hovered';
 export const ACCOUNTS_ADD_MICROSOFT = 'accounts:add-microsoft';
 export const ACCOUNTS_ADD_WEB = 'accounts:add-web';
 export const ACCOUNTS_DISCOVER_IMAP = 'accounts:discover-imap';

@@ -442,6 +442,19 @@ export function createCore(options: CoreOptions) {
         return store.getDraft(id);
       },
 
+      'drafts.setAccount': (params) => {
+        const input = check.record(params, 'params');
+        const changed = store.changeDraftAccount(
+          check.id(input.id, 'id'),
+          check.id(input.accountId, 'accountId'),
+          draftContent(input.content),
+        );
+        if (!changed) return null;
+        announce(changed.folderIds, true);
+        engine?.sendChanges();
+        return store.getDraft(changed.id);
+      },
+
       'drafts.close': (params) => {
         const input = check.record(params, 'params');
         const id = check.id(input.id, 'id');
