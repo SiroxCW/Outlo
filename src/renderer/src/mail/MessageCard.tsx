@@ -34,9 +34,10 @@ import { t } from '../i18n';
 import { keysOf } from '../shell/shortcuts';
 import { darkTheme, lightTheme } from '../theme';
 import { CategoryTags } from './categories';
-import { formatAddresses, formatFullDate, formatSize } from './format';
+import { formatFullDate, formatSize } from './format';
 import { MessageBody } from './MessageBody';
 import { printMessage } from './print';
+import { RecipientLine } from './RecipientLine';
 import { bodyAsShown, prepareMail } from './sanitize';
 
 const useStyles = makeStyles({
@@ -228,13 +229,17 @@ export function MessageCard({
           <div className={styles.line}>
             <span className={styles.sender}>{senderName}</span> &lt;{message.from.address}&gt;
           </div>
-          <div className={styles.line}>
-            {t('reading.to')} {formatAddresses(message.to, ownAddresses)}
-          </div>
+          <RecipientLine
+            label={t('reading.to')}
+            addresses={message.to}
+            ownAddresses={ownAddresses}
+          />
           {message.cc.length > 0 && (
-            <div className={styles.line}>
-              {t('reading.cc')} {formatAddresses(message.cc, ownAddresses)}
-            </div>
+            <RecipientLine
+              label={t('reading.cc')}
+              addresses={message.cc}
+              ownAddresses={ownAddresses}
+            />
           )}
           {folderName && <div className={styles.folder}>{folderName}</div>}
           <CategoryTags

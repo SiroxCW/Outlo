@@ -10,6 +10,7 @@ import {
   formatSize,
 } from './format';
 import { createListLayout, expandRow, type ListGroup } from './listLayout';
+import { fitRecipients, type RecipientMetrics } from './recipientFit';
 import { DEFAULT_SORT, formatSort, groupLabel, parseSort, sortBy } from './sorting';
 
 const at = (year: number, month: number, day: number, hour = 0) =>
@@ -292,5 +293,75 @@ describe('addresses as typed', () => {
     expect(takesSuggestion(' Mira.Novak@Larchmont.example ', mira)).toBe(true);
     expect(takesSuggestion('mira@novak.example', mira)).toBe(false);
     expect(takesSuggestion('novak@larchmont.example', mira)).toBe(false);
+  });
+});
+
+describe('fitRecipients', () => {
+  const metrics = (
+    widths: number[],
+    toggle: (hidden: number) => number = (hidden) => (hidden === 1 ? 56 : 64),
+    totalCount = widths.length,
+  ): RecipientMetrics => ({
+    totalCount,
+    cumulativeWidths: widths,
+    toggleWidth: toggle,
+    gap: 6,
+  });
+
+  it('shows every recipient without overflowing when the list is empty, unmeasured or fits', () => {
+    expect(fitRecipients(300, metrics([]))).toEqual({ visibleCount: 0, overflowing: false });
+    expect(fitRecipients(0, metrics([100, 200]))).toEqual({ visibleCount: 2, overflowing: false });
+    expect(fitRecipients(Number.NaN, metrics([100, 200]))).toEqual({
+      visibleCount: 2,
+      overflowing: false,
+    });
+    expect(fitRecipients(200, metrics([100, 200]))).toEqual({
+      visibleCount: 2,
+      overflowing: false,
+    });
+    expect(fitRecipients(200, metrics([100, 200.4]))).toEqual({
+      visibleCount: 2,
+      overflowing: false,
+    });
+  });
+
+  it('marks a single overflowing recipient so it can be expanded', () => {
+    expect(fitRecipients(150, metrics([240]))).toEqual({ visibleCount: 1, overflowing: true });
+    expect(fitRecipients(240, metrics([240]))).toEqual({ visibleCount: 1, overflowing: false });
+  });
+
+  it('keeps as many complete recipients as fit alongside the hidden-count toggle', () => {
+    // 5 recipients ending at 80, 160, 240, 320, 400. With gap 6 and toggle 64, 2 fit in 230.
+    const five = metrics([80, 160, 240, 320, 400]);
+    expect(fitRecipients(230, five)).toEqual({ visibleCount: 2, overflowing: true });
+    expect(fitRecipients(229, five)).toEqual({ visibleCount: 1, overflowing: true });
+    // Narrower toggle for "+1 other" (56px) lets 4 recipients fit in 382 (320 + 6 + 56).
+    expect(fitRecipients(382, five)).toEqual({ visibleCount: 4, overflowing: true });
+    expect(fitRecipients(400, five)).toEqual({ visibleCount: 5, overflowing: false });
+  });
+
+  it('keeps the first recipient visible (to truncate) when even it does not fit with the toggle', () => {
+    expect(fitRecipients(120, metrics([180, 280, 380]))).toEqual({
+      visibleCount: 1,
+      overflowing: true,
+    });
+  });
+
+  it('accounts for wider toggles when hiding ten or more recipients', () => {
+    const twelve = metrics(
+      Array.from({ length: 12 }, (_, index) => (index + 1) * 50),
+      (hidden) => (hidden >= 10 ? 72 : hidden === 1 ? 56 : 64),
+    );
+    // 2 visible (100px) + 6 + 72 (+10 others) = 178: fits in 178, not in 177.
+    expect(fitRecipients(178, twelve)).toEqual({ visibleCount: 2, overflowing: true });
+    expect(fitRecipients(177, twelve)).toEqual({ visibleCount: 1, overflowing: true });
+  });
+
+  it('treats a partial measurement prefix as overflowing and uses totalCount for hidden count', () => {
+    const huge = metrics([80, 160, 240], (hidden) => (hidden >= 1000 ? 88 : 64), 5000);
+    // Even if all 3 measured items fit in 400px, 4997 unmeasured items remain hidden.
+    expect(fitRecipients(400, huge)).toEqual({ visibleCount: 3, overflowing: true });
+    // 2 visible (160) + 6 + 88 (+4998 others) = 254 fits in 260, 3 visible (240 + 6 + 88 = 334) does not.
+    expect(fitRecipients(260, huge)).toEqual({ visibleCount: 2, overflowing: true });
   });
 });
