@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { discoverImapConfig, parseAutoconfigXml } from './autoconfig';
+import { defaultFetchText, discoverImapConfig, parseAutoconfigXml } from './autoconfig';
 
 const SAMPLE_ISPDB_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <clientConfig version="1.1">
@@ -53,6 +53,120 @@ describe('parseAutoconfigXml', () => {
       'domain',
     );
     expect(parsed).toBeNull();
+  });
+
+  it('leaves out servers in comments', () => {
+    const xml = `<clientConfig version="1.1">
+  <!-- <emailProvider id="old.example"><displayName>Old</displayName></emailProvider> -->
+  <emailProvider id="example.org">
+    <displayName>Example Mail</displayName>
+    <!--
+    <incomingServer type="imap">
+      <hostname>old.example.org</hostname>
+      <port>143</port>
+      <socketType>plain</socketType>
+      <authentication>password-cleartext</authentication>
+    </incomingServer>
+    -->
+    <incomingServer type="imap">
+      <hostname>imap.example.org</hostname>
+      <port>993</port>
+      <socketType>SSL</socketType>
+      <authentication>OAuth2</authentication>
+    </incomingServer>
+    <outgoingServer type="smtp">
+      <hostname>smtp.example.org</hostname>
+      <port>465</port>
+      <socketType>SSL</socketType>
+    </outgoingServer>
+    <!-- <outgoingServer type="smtp"><hostname>old.example.org</hostname>
+  </emailProvider>
+</clientConfig>`;
+    const parsed = parseAutoconfigXml(xml, 'alex@example.org', 'domain');
+    expect(parsed).toMatchObject({
+      displayName: 'Example Mail',
+      imapHost: 'imap.example.org',
+      imapSecurity: 'ssl',
+      smtpHost: 'smtp.example.org',
+    });
+  });
+});
+
+describe('defaultFetchText', () => {
+  const xmlResponse = (body: BodyInit | null, init?: ResponseInit) =>
+    new Response(body, { headers: { 'content-type': 'application/xml' }, ...init });
+
+  it('follows a redirect to another https address', async () => {
+    const asked: string[] = [];
+    const text = await defaultFetchText('https://autoconfig.example.org/config.xml', (async (
+      url: string,
+    ) => {
+      asked.push(url);
+      return asked.length === 1
+        ? new Response(null, { status: 301, headers: { location: '/v2/config.xml' } })
+        : xmlResponse('<clientConfig/>');
+    }) as typeof fetch);
+    expect(text).toBe('<clientConfig/>');
+    expect(asked).toEqual([
+      'https://autoconfig.example.org/config.xml',
+      'https://autoconfig.example.org/v2/config.xml',
+    ]);
+  });
+
+  it('never asks a plain http address a redirect leads to', async () => {
+    const asked: string[] = [];
+    const text = await defaultFetchText('https://autoconfig.example.org/config.xml', (async (
+      url: string,
+    ) => {
+      asked.push(url);
+      return new Response(null, {
+        status: 302,
+        headers: { location: 'http://127.0.0.1:8080/admin' },
+      });
+    }) as typeof fetch);
+    expect(text).toBeNull();
+    expect(asked).toEqual(['https://autoconfig.example.org/config.xml']);
+  });
+
+  it('gives up after a few redirects', async () => {
+    let count = 0;
+    const text = await defaultFetchText('https://autoconfig.example.org/0', (async () => {
+      count += 1;
+      return new Response(null, {
+        status: 302,
+        headers: { location: `https://autoconfig.example.org/${count}` },
+      });
+    }) as typeof fetch);
+    expect(text).toBeNull();
+    expect(count).toBe(4);
+  });
+
+  it('stops reading an answer that grows past the limit', async () => {
+    let pulled = 0;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        controller.enqueue(new Uint8Array(64 * 1024).fill(0x20));
+      },
+    });
+    const text = await defaultFetchText('https://autoconfig.example.org/config.xml', (async () =>
+      xmlResponse(endless)) as typeof fetch);
+    expect(text).toBeNull();
+    expect(pulled).toBeLessThan(10);
+  });
+
+  it('refuses an answer that announces more than the limit', async () => {
+    const text = await defaultFetchText('https://autoconfig.example.org/config.xml', (async () =>
+      xmlResponse('<clientConfig/>', {
+        headers: { 'content-length': String(10 * 1024 * 1024) },
+      })) as typeof fetch);
+    expect(text).toBeNull();
+  });
+
+  it('refuses an answer that is no success', async () => {
+    const text = await defaultFetchText('https://autoconfig.example.org/config.xml', (async () =>
+      xmlResponse('not found', { status: 404 })) as typeof fetch);
+    expect(text).toBeNull();
   });
 });
 

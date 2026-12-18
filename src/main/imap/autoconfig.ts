@@ -11,6 +11,10 @@ import {
 } from '@shared/accounts';
 
 const LOOKUP_TIMEOUT_MS = 3000;
+const MAX_CONFIG_BYTES = 256 * 1024;
+const MAX_CONFIG_REDIRECTS = 3;
+// What XML leaves out, up to its end or to the end of the file when it has none.
+const XML_COMMENT = /<!--[\s\S]*?(?:-->|$)/g;
 const HOSTNAME = /^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/;
 
 interface ServerBlock {
@@ -116,8 +120,10 @@ export function parseAutoconfigXml(
   email: string,
   source: Extract<AutoconfigSource, 'ispdb' | 'domain'>,
 ): AutoconfigResult | null {
-  const providerMatch = /<emailProvider\b[^>]*>([\s\S]*?)<\/emailProvider>/i.exec(xml);
-  const scope = providerMatch ? providerMatch[1]! : xml;
+  // A server left in a comment is no server of the provider.
+  const live = xml.replace(XML_COMMENT, '');
+  const providerMatch = /<emailProvider\b[^>]*>([\s\S]*?)<\/emailProvider>/i.exec(live);
+  const scope = providerMatch ? providerMatch[1]! : live;
   const imap = pickBestServer(parseServers(scope, 'incomingServer', 'imap', email));
   if (!imap) return null;
   const smtp = pickBestServer(parseServers(scope, 'outgoingServer', 'smtp', email));
@@ -140,16 +146,61 @@ export function parseAutoconfigXml(
   };
 }
 
-async function defaultFetchText(url: string): Promise<string | null> {
+// Reads an answer only up to its limit. A server can send far more than it announces, also
+// packed small for the way.
+async function readLimited(response: Response, maxBytes: number): Promise<string | null> {
+  if (Number(response.headers.get('content-length')) > maxBytes) {
+    await response.body?.cancel();
+    return null;
+  }
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks));
+}
+
+// Fetches a settings file from a server the user does not know yet. A redirect is followed only
+// to another https address, so it cannot lead to a plain http service on this computer or in
+// the local network.
+export async function defaultFetchText(
+  url: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<string | null> {
+  const signal = AbortSignal.timeout(LOOKUP_TIMEOUT_MS);
+  let next = url;
   try {
-    const response = await fetch(url, {
-      redirect: 'follow',
-      signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
-      headers: { Accept: 'application/xml, text/xml' },
-    });
-    if (!response.ok || !response.url.startsWith('https://')) return null;
-    const text = await response.text();
-    return text.length <= 256 * 1024 ? text : null;
+    for (let hop = 0; hop <= MAX_CONFIG_REDIRECTS; hop++) {
+      if (!next.startsWith('https://')) return null;
+      const response = await fetchImpl(next, {
+        redirect: 'manual',
+        signal,
+        headers: { Accept: 'application/xml, text/xml' },
+      });
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get('location');
+        await response.body?.cancel();
+        if (!location) return null;
+        next = new URL(location, next).href;
+        continue;
+      }
+      if (!response.ok) {
+        await response.body?.cancel();
+        return null;
+      }
+      return await readLimited(response, MAX_CONFIG_BYTES);
+    }
+    return null;
   } catch {
     return null;
   }

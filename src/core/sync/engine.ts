@@ -146,6 +146,14 @@ export class SyncEngine {
     for (const sync of this.accounts.values()) sync.syncNow();
   }
 
+  // The user signed in to an account again. An account on a mail server leaves the settings it
+  // keeps and reads the new ones. A Microsoft account keeps only a token for the same account,
+  // which stays good until it runs out.
+  settingsChanged(accountId: number): void {
+    const sync = this.accounts.get(accountId);
+    if (sync instanceof ImapAccountSync) sync.settingsChanged();
+  }
+
   // Sends the changes the user just made, instead of at the next check.
   sendChanges(): void {
     for (const [accountId, sync] of this.accounts) {

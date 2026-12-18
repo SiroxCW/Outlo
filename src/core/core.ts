@@ -587,6 +587,8 @@ export function createCore(options: CoreOptions) {
           check.text(input.displayName, 'displayName', 200),
         );
         server.emit('accounts.changed', undefined);
+        // An account that was added before leaves its old settings. A new one has none yet.
+        engine?.settingsChanged(id);
         engine?.refresh();
         return { id };
       },

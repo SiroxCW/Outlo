@@ -439,6 +439,29 @@ describe('expandable recipient lists', () => {
     expect(spans[1]!.getAttribute('title')).toBe('שרה כהן <sara@bluepeak.example>');
   });
 
+  it('keeps the address of the sender in sight, whatever the name of the sender holds', () => {
+    mockLayout(600);
+    const container = renderMessage({
+      ...MESSAGE,
+      from: {
+        name: 'Microsoft Account Security ‮elpmaxe.tfosorcim@ytiruces‬',
+        address: 'attacker@⁦evil.example\x00',
+      },
+    });
+
+    const line = container.querySelector('div[title*="attacker@evil.example"]')!;
+    expect(line).not.toBeNull();
+    expect(line.getAttribute('title')).toBe(
+      'Microsoft Account Security elpmaxe.tfosorcim@ytiruces <attacker@evil.example>',
+    );
+    const [name, address] = [...line.children] as HTMLElement[];
+    expect(name!.textContent).toBe('Microsoft Account Security elpmaxe.tfosorcim@ytiruces');
+    // The address is an element of its own, which does not give way to a long name.
+    expect(address!.textContent).toBe('<attacker@evil.example>');
+    expect(getComputedStyle(address!).flexShrink).toBe('0');
+    expect(getComputedStyle(name!).unicodeBidi).toBe('isolate');
+  });
+
   it('caps DOM work and paginates expansion for messages with hundreds of recipients', () => {
     mockLayout(270);
     const crowd = Array.from({ length: 450 }, (_, index) => ({

@@ -127,6 +127,18 @@ export class ImapAccountSync {
     this.wakeUp?.();
   }
 
+  // The user added the account again, maybe with another password, other servers or encryption.
+  // Sending takes the new settings at once. The connection with the old ones closes once the
+  // command on it is done, and the next one is opened with the new settings.
+  settingsChanged(): void {
+    this.config = undefined;
+    this.queue = this.queue.then(() => {
+      this.config = undefined;
+      this.dropClient();
+    });
+    this.syncNow();
+  }
+
   // Ends the pause between two steps, as there is something to send. A sync that waits for a
   // new password stays as it is.
   wake(): void {

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import type { Folder } from '@shared/api';
 
 const MAX_CACHE = 500;
 const BATCH_DELAY_MS = 50;
@@ -45,6 +46,12 @@ function requestAddress(address: string): void {
   if (cache.has(address) || queued.has(address)) return;
   queued.add(address);
   timer ??= setTimeout(flush, BATCH_DELAY_MS);
+}
+
+// The folders whose mail may have a picture of its sender fetched: all but junk. Mail from a
+// folder the app does not know yet gets none, as it may be junk.
+export function avatarFolderIds(folders: Folder[]): Set<number> {
+  return new Set(folders.filter((entry) => entry.role !== 'junk').map((entry) => entry.id));
 }
 
 export function useSenderAvatar(address: string, enabled: boolean): string | undefined {

@@ -2,7 +2,7 @@ import { makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import { Fragment, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import type { Address } from '@shared/api';
 import { t } from '../i18n';
-import { formatAddress, formatRecipient } from './format';
+import { cleanDisplay, formatAddress, formatRecipient } from './format';
 import { fitRecipients, type RecipientFit, type RecipientMetrics } from './recipientFit';
 
 const GAP = 6;
@@ -12,11 +12,6 @@ const MAX_EXPANDED_HEIGHT = '160px';
 const MEASURE_BATCH = 32;
 const MAX_MEASURED = 200;
 const EXPAND_STEP = 200;
-// Strips ASCII control characters and Unicode bidi overrides that could spoof names or addresses.
-// eslint-disable-next-line no-control-regex
-const UNSAFE_DISPLAY_CHARS = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g;
-
-const cleanDisplay = (value: string): string => value.replace(UNSAFE_DISPLAY_CHARS, '');
 
 const useStyles = makeStyles({
   root: { minWidth: 0 },

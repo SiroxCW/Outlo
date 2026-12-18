@@ -18,6 +18,15 @@ const full = new Intl.DateTimeFormat(LOCALE, {
 });
 
 const DAY = 24 * 60 * 60 * 1000;
+// ASCII control characters and the Unicode marks that turn the direction of text around. A
+// sender can put them into a name or an address to make it read like another one.
+// eslint-disable-next-line no-control-regex
+const UNSAFE_DISPLAY_CHARS = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g;
+
+// A name or address of mail as it may be shown.
+export function cleanDisplay(value: string): string {
+  return value.replace(UNSAFE_DISPLAY_CHARS, '');
+}
 
 // Short form for the message list: the time for today, the day for the last week, else the date.
 export function formatListTime(timestamp: number, now: Date): string {

@@ -799,6 +799,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
                           <SearchResults
                             query={search}
                             selectedId={selectedId}
+                            folders={folders}
                             showAvatars={showAvatars}
                             onSelect={(selected) => setSelection({ id: selected.id, child: false })}
                           />

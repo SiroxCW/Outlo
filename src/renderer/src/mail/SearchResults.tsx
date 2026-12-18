@@ -1,8 +1,9 @@
 import { makeStyles, tokens } from '@fluentui/react-components';
-import { useEffect, useState } from 'react';
-import type { MessageSummary } from '@shared/api';
+import { useEffect, useMemo, useState } from 'react';
+import type { Folder, MessageSummary } from '@shared/api';
 import { t } from '../i18n';
 import { MessageRow } from './MessageRow';
+import { avatarFolderIds } from './senderAvatars';
 
 const RESULT_LIMIT = 200;
 const TYPING_PAUSE = 150;
@@ -26,14 +27,23 @@ const useStyles = makeStyles({
 interface SearchResultsProps {
   query: string;
   selectedId: number | undefined;
+  // The folders of all accounts, to tell which results lie in a junk folder.
+  folders: Folder[];
   showAvatars?: boolean;
   onSelect(message: MessageSummary): void;
 }
 
 // The message list while the user searches: matches from all accounts, newest first.
-export function SearchResults({ query, selectedId, showAvatars, onSelect }: SearchResultsProps) {
+export function SearchResults({
+  query,
+  selectedId,
+  folders,
+  showAvatars,
+  onSelect,
+}: SearchResultsProps) {
   const styles = useStyles();
   const [results, setResults] = useState<MessageSummary[]>();
+  const lookUpIn = useMemo(() => avatarFolderIds(folders), [folders]);
   const now = new Date();
 
   useEffect(() => {
@@ -61,6 +71,7 @@ export function SearchResults({ query, selectedId, showAvatars, onSelect }: Sear
             selected={message.id === selectedId}
             showRecipient={false}
             showAvatar={showAvatars}
+            lookUpAvatar={lookUpIn.has(message.folderId)}
             now={now}
             onSelect={onSelect}
           />

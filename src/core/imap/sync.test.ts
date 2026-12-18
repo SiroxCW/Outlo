@@ -345,6 +345,25 @@ describe('folders and headers', () => {
     expect(sync.status().state).toBe('idle');
     expect(subjects('inbox')).toEqual(['Hello']);
   });
+
+  it('takes the new settings of an account that was added again', async () => {
+    const settings: Partial<ImapSecrets> = { imapSecurity: 'starttls' };
+    const sync = createSync(settings);
+    await settle(sync);
+    const old = imap.connections.at(-1)!;
+    expect(old.options).toMatchObject({ doSTARTTLS: true, secure: false });
+
+    // The user was warned of the connection without encryption and added the account with SSL.
+    settings.imapSecurity = 'ssl';
+    sync.settingsChanged();
+    imap.add('INBOX', { subject: 'Hello' });
+    await settle(sync);
+    const now = imap.connections.at(-1)!;
+    expect(now).not.toBe(old);
+    expect(old.usable).toBe(false);
+    expect(now.options).toMatchObject({ secure: true });
+    expect(subjects('inbox')).toEqual(['Hello']);
+  });
 });
 
 describe('texts and files', () => {
