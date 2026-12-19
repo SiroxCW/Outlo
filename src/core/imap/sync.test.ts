@@ -166,6 +166,8 @@ const headersOf = (data: string | Buffer) => {
   const text = data.toString('latin1');
   return text.slice(0, text.indexOf('\r\n\r\n')).replace(/\r\n[ \t]+/g, ' ');
 };
+// What a command fails with when the server refuses it.
+const refusal = (text: string) => Object.assign(new Error(text), { responseStatus: 'NO' });
 const ann = { name: 'Ann', address: 'ann@x.example' };
 const bob = { name: 'Bob', address: 'bob@x.example' };
 
@@ -458,6 +460,53 @@ describe('texts and files', () => {
   });
 });
 
+describe('a server that refuses', () => {
+  it('waits before it asks a folder again that the server refused', async () => {
+    imap.addMailbox('Projects');
+    imap.add('Projects', { subject: 'Plan' });
+    imap.fail = (command) => (command === 'select Projects' ? refusal('No access') : undefined);
+    const sync = createSync();
+    // Without the wait this would not come to an end: the folder still has pages to read.
+    await settle(sync);
+    expect(imap.count('select Projects')).toBe(1);
+    expect(sync.status().state).toBe('idle');
+
+    now += 16 * SECOND;
+    await settle(sync);
+    expect(imap.count('select Projects')).toBe(2);
+    // The second wait is twice as long.
+    now += 16 * SECOND;
+    await settle(sync);
+    expect(imap.count('select Projects')).toBe(2);
+
+    imap.fail = undefined;
+    now += 16 * SECOND;
+    await settle(sync);
+    const projects = store.listFolders().find((entry) => entry.name === 'Projects')!;
+    expect(store.listMessages(projects.id, 'all', 0, 10).messages.map((m) => m.subject)).toEqual([
+      'Plan',
+    ]);
+  });
+
+  it('keeps the mail of a folder when the server does not say which messages it has', async () => {
+    imap.add('INBOX', { subject: 'One' });
+    const gone = imap.add('INBOX', { subject: 'Two' });
+    const sync = createSync();
+    await settle(sync);
+    imap.remove('INBOX', gone);
+    imap.fail = (command) => (command === 'search INBOX all' ? refusal('Busy') : undefined);
+    now += 31 * SECOND;
+    await settle(sync);
+    // No answer is not an empty folder.
+    expect(subjects('inbox')).toEqual(['Two', 'One']);
+
+    imap.fail = undefined;
+    now += 31 * SECOND;
+    await settle(sync);
+    expect(subjects('inbox')).toEqual(['One']);
+  });
+});
+
 describe('changes', () => {
   it('marks, flags and moves messages at the server', async () => {
     imap.addMailbox('Projects');
@@ -506,14 +555,59 @@ describe('changes', () => {
     imap.add('INBOX', { subject: 'One' });
     const sync = createSync();
     await settle(sync);
-    imap.fail = (command) =>
-      command.startsWith('flags')
-        ? Object.assign(new Error('Read-only'), { responseStatus: 'NO' })
-        : undefined;
+    imap.fail = (command) => (command.startsWith('flags') ? refusal('Read-only') : undefined);
     store.setRead([listed('inbox')[0]!.id], true, now);
     await settle(sync);
     expect(listed('inbox')[0]!.isRead).toBe(false);
     expect(sync.status().state).toBe('idle');
+  });
+
+  it('undoes a move the server refuses', async () => {
+    imap.addMailbox('Projects');
+    imap.add('INBOX', { subject: 'One' });
+    const sync = createSync();
+    await settle(sync);
+    const projects = store.listFolders().find((entry) => entry.name === 'Projects')!;
+    // The folder is gone at the server before the move reaches it.
+    imap.mailboxes.delete('Projects');
+    store.moveMessages([listed('inbox')[0]!.id], projects.id, now);
+    await settle(sync);
+    expect(subjects('inbox')).toEqual(['One']);
+    expect(imap.messages('INBOX').map((entry) => entry.subject)).toEqual(['One']);
+    expect(sync.status().state).toBe('idle');
+  });
+
+  it('keeps a change for later when the connection breaks while it is sent', async () => {
+    imap.addMailbox('Projects');
+    imap.add('INBOX', { subject: 'One' });
+    imap.add('INBOX', { subject: 'Two' });
+    const sync = createSync();
+    await settle(sync);
+    const [two, one] = listed('inbox');
+    const projects = store.listFolders().find((entry) => entry.name === 'Projects')!;
+    // The library answers such a command with false and throws nothing.
+    imap.fail = (command) =>
+      command.startsWith('flags') || command.startsWith('move')
+        ? new Error('Connection lost')
+        : undefined;
+    store.setRead([one!.id], true, now);
+    store.moveMessages([two!.id], projects.id, now);
+    await settle(sync);
+    expect(sync.status().state).toBe('offline');
+    expect(imap.messages('INBOX').map((entry) => entry.flags.has('\\Seen'))).toEqual([
+      false,
+      false,
+    ]);
+
+    imap.fail = undefined;
+    now += MINUTE;
+    await settle(sync);
+    expect(sync.status().state).toBe('idle');
+    expect(
+      imap.messages('INBOX').map((entry) => [entry.subject, entry.flags.has('\\Seen')]),
+    ).toEqual([['One', true]]);
+    expect(imap.messages('Projects').map((entry) => entry.subject)).toEqual(['Two']);
+    expect(listed('inbox').map((entry) => [entry.subject, entry.isRead])).toEqual([['One', true]]);
   });
 });
 
@@ -1021,6 +1115,34 @@ describe('sending', () => {
     expect(smtp.mails).toHaveLength(1);
     expect(events).toContain(`refused:${id}`);
     expect(store.getDraft(id)!.sendError).toContain('not known whether it was sent');
+  });
+
+  it('does not send a message again while the server cannot say whether it has a copy', async () => {
+    smtp.mode = 'drop';
+    smtp.onMail = (mail) => {
+      const messageId = /^Message-ID: (.*)$/m.exec(headersOf(mail.data))![1]!;
+      imap.add('Sent', { subject: 'Greetings', messageId, flags: ['\\Seen'] });
+    };
+    const sync = createSync({ imapHost: 'imap.gmail.com' });
+    await settle(sync);
+    const id = writeDraft();
+    store.requestSend(id, now);
+    await settle(sync);
+    expect(smtp.mails).toHaveLength(1);
+
+    // The search for the copy fails. That does not mean there is none.
+    smtp.mode = 'take';
+    imap.fail = (command) => (command === 'search Sent message-id' ? refusal('Busy') : undefined);
+    now += 16 * SECOND;
+    await settle(sync);
+    expect(smtp.mails).toHaveLength(1);
+    expect(store.draftExists(id)).toBe(true);
+
+    imap.fail = undefined;
+    now += MINUTE;
+    await settle(sync);
+    expect(smtp.mails).toHaveLength(1);
+    expect(store.draftExists(id)).toBe(false);
   });
 
   it('finds out from the sent copy whether a message went, where the server files one', async () => {

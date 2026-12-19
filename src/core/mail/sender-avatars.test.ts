@@ -65,6 +65,16 @@ describe('BIMI and icon link parsing', () => {
       </head>`;
     expect(extractIconLinks(html, 'https://acme.com/')).toEqual(['https://acme.com/fine.ico']);
   });
+
+  // A sender picks what its website answers. Patterns that backtrack took half a minute here.
+  it.each([
+    ['head tags that never end', '<head '.repeat(170_000)],
+    ['link tags that never end', `<head>${'<link '.repeat(170_000)}</head>`],
+  ])('reads a page of a megabyte of %s in one pass', (_name, html) => {
+    const start = performance.now();
+    expect(extractIconLinks(html, 'https://acme.com/')).toEqual([]);
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
 });
 
 describe('SenderAvatars', () => {

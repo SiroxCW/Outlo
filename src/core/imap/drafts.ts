@@ -7,7 +7,7 @@ import { createLog } from '@shared/log';
 import { htmlToPlainText } from '@shared/plain-text';
 import type { DraftToSend, MailStore } from '../mail/store';
 import { readAttachment } from './bodies';
-import { isLostConnection, isSignInProblem } from './errors';
+import { commandFailed, isLostConnection, isSignInProblem } from './errors';
 import { decodeImapRemoteId, encodeImapRemoteId, keywordOf } from './mapping';
 
 const log = createLog('imap-drafts');
@@ -106,13 +106,15 @@ const ignoreRefusal = (error: unknown) => {
   if (isSignInProblem(error) || isLostConnection(error)) throw error;
 };
 
-// The ID here of the message with this Message-ID header in a folder, or null.
+// The ID here of the message with this Message-ID header in a folder, or null. A search
+// without an answer fails: read as "no copy", it would let a sent message go out again.
 async function findCopy(client: ImapFlow, path: string, messageId: string): Promise<string | null> {
   const lock = await client.getMailboxLock(path);
   try {
     if (!client.mailbox) return null;
     const uids = await client.search({ header: { 'message-id': messageId } }, { uid: true });
-    if (!uids || uids.length === 0) return null;
+    if (!Array.isArray(uids)) throw commandFailed(client, 'search the folder');
+    if (uids.length === 0) return null;
     return encodeImapRemoteId(path, String(client.mailbox.uidValidity), Math.max(...uids));
   } finally {
     lock.release();
@@ -133,9 +135,11 @@ async function addCopy(
     const remoteId = encodeImapRemoteId(path, String(added.uidValidity), added.uid);
     return { stored: true, remoteId };
   }
-  // Not every server tells the ID of the new message. Then it is looked up.
+  // Not every server tells the ID of the new message. Then it is looked up. The message is
+  // stored either way, so a lookup that fails leaves it to the next check of the folder.
   const messageId = messageIdIn(raw);
-  return { stored: true, remoteId: messageId ? await findCopy(client, path, messageId) : null };
+  const remoteId = messageId ? await findCopy(client, path, messageId).catch(() => null) : null;
+  return { stored: true, remoteId };
 }
 
 async function removeCopy(client: ImapFlow, remoteId: string): Promise<void> {

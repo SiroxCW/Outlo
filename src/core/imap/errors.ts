@@ -48,6 +48,15 @@ export function isSignInProblem(error: unknown): boolean {
   return ((error ?? {}) as Coded).authenticationFailed === true;
 }
 
+// The IMAP library answers a change or a search that failed with false, not with an error,
+// whether the server refused it or the connection broke meanwhile. This is that error.
+export function commandFailed(client: { usable: boolean }, what: string): Error {
+  return Object.assign(
+    new Error(`The mail server did not ${what}`),
+    client.usable ? { responseStatus: 'NO' } : { code: 'NoConnection' },
+  );
+}
+
 // The mail server answered a command with a refusal. Trying again would not change that.
 export function isRefusal(error: unknown): boolean {
   const status = ((error ?? {}) as Coded).responseStatus;

@@ -78,6 +78,9 @@ export class ImapAccountSync {
   private readonly comparedAt = new Map<number, number>();
   // Folders the server reported a change of while they were open.
   private readonly changed = new Set<number>();
+  // Folders the server refused, and when each is tried again. Without the wait a folder with
+  // pages still to read would be asked again at once, without end.
+  private readonly refused = new Map<number, { tries: number; retryAt: number }>();
   private readonly draftsSavedAt = new Map<number, number>();
   private bodyQueue: { id: number; remoteId: string }[] = [];
   private readonly bodiesSkipped = new Set<number>();
@@ -123,6 +126,7 @@ export class ImapAccountSync {
     this.foldersAt = undefined;
     this.checkedAt.clear();
     this.comparedAt.clear();
+    this.refused.clear();
     this.woken = true;
     this.wakeUp?.();
   }
@@ -198,6 +202,8 @@ export class ImapAccountSync {
       doSTARTTLS: config.imapSecurity === 'ssl' ? undefined : config.imapSecurity === 'starttls',
       auth: { user: config.username, pass: config.password },
       logger: false,
+      // The server is not told which operating system this is, nor its version.
+      clientInfo: { os: false },
       // Soon after the last command the server is asked to report what happens in the open
       // folder, so new mail shows within seconds.
       autoIdleDelay: 1500,
@@ -378,13 +384,16 @@ export class ImapAccountSync {
     const folders = store.listSyncFolders(accountId).sort((a, b) => priority(a) - priority(b));
     // A folder that reached its end is checked again after its interval. One with waiting pages
     // comes after the checks that are due, so news always wins over old mail.
+    const held = (entry: SyncFolder) => (this.refused.get(entry.id)?.retryAt ?? 0) > now;
     const due = folders.find((folder) => {
       const checked = this.checkedAt.get(folder.id);
       return (
-        folder.syncPending === 0 && (checked === undefined || now - checked >= interval(folder))
+        folder.syncPending === 0 &&
+        !held(folder) &&
+        (checked === undefined || now - checked >= interval(folder))
       );
     });
-    const folder = due ?? folders.find((entry) => entry.syncPending !== 0);
+    const folder = due ?? folders.find((entry) => entry.syncPending !== 0 && !held(entry));
 
     if (!folder) {
       // All headers are there. Now the texts of recent mail, one message per step.
@@ -402,8 +411,10 @@ export class ImapAccountSync {
           }
         });
       }
-      const nextCheck = folders.map(
-        (entry) => (this.checkedAt.get(entry.id) ?? now) + interval(entry),
+      const nextCheck = folders.map((entry) =>
+        held(entry)
+          ? this.refused.get(entry.id)!.retryAt
+          : (this.checkedAt.get(entry.id) ?? now) + interval(entry),
       );
       const next = Math.min(
         this.foldersAt + FOLDER_LIST_INTERVAL,
@@ -424,12 +435,17 @@ export class ImapAccountSync {
       );
     } catch (error) {
       if (!isRefusal(error)) throw error;
-      // The folder is gone at the server. The next folder list removes it here too.
-      log.info('A folder could not be opened', { account: accountId, folderId: folder.id });
+      // The folder may be gone at the server: the next folder list removes it here too. If it
+      // is still there, it is tried again after a wait that grows.
+      const tries = (this.refused.get(folder.id)?.tries ?? 0) + 1;
+      const wait = Math.min(15 * SECOND * 2 ** (tries - 1), 10 * MINUTE);
+      log.info('A folder could not be read', { account: accountId, folderId: folder.id, tries });
+      this.refused.set(folder.id, { tries, retryAt: now + wait });
       this.checkedAt.set(folder.id, now);
       this.foldersAt = undefined;
       return 0;
     }
+    this.refused.delete(folder.id);
     if (result.compared) this.comparedAt.set(folder.id, now);
     if (!result.more) this.checkedAt.set(folder.id, now);
     if (result.changedFolderIds.length > 0) {

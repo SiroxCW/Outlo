@@ -1,7 +1,7 @@
 import type { ImapFlow } from 'imapflow';
 import { createLog } from '@shared/log';
 import { parseCategories, type MailStore, type Operation } from '../mail/store';
-import { isLostConnection, isRefusal, isSignInProblem } from './errors';
+import { commandFailed, isLostConnection, isRefusal, isSignInProblem } from './errors';
 import { decodeImapRemoteId, encodeImapRemoteId, keepsKeywords, keywordOf } from './mapping';
 
 const log = createLog('imap-changes');
@@ -36,10 +36,14 @@ async function apply(
   let moved = false;
   const lock = await client.getMailboxLock(decoded.folderPath);
   try {
+    // A change of flags the server did not make must not count as made.
+    const flagged = (done: boolean) => {
+      if (!done) throw commandFailed(client, 'change the message');
+    };
     if (kind === 'read' || kind === 'flag') {
       const flag = kind === 'read' ? '\\Seen' : '\\Flagged';
-      if (value === true) await client.messageFlagsAdd(uid, [flag], { uid: true });
-      else await client.messageFlagsRemove(uid, [flag], { uid: true });
+      if (value === true) flagged(await client.messageFlagsAdd(uid, [flag], { uid: true }));
+      else flagged(await client.messageFlagsRemove(uid, [flag], { uid: true }));
     } else if (kind === 'categories') {
       // The keywords of the categories the message has are set, those of all others cleared.
       // A folder that keeps no keywords leaves the categories a matter of this computer.
@@ -48,15 +52,16 @@ async function apply(
         const all = store.categoryNames(accountId);
         const clear = all.filter((name) => !wanted.has(name.toLowerCase())).map(keywordOf);
         const set = all.filter((name) => wanted.has(name.toLowerCase())).map(keywordOf);
-        if (clear.length > 0) await client.messageFlagsRemove(uid, clear, { uid: true });
-        if (set.length > 0) await client.messageFlagsAdd(uid, set, { uid: true });
+        if (clear.length > 0) flagged(await client.messageFlagsRemove(uid, clear, { uid: true }));
+        if (set.length > 0) flagged(await client.messageFlagsAdd(uid, set, { uid: true }));
       }
     } else if (kind === 'move' && typeof value === 'string') {
       const answer = await client.messageMove(uid, value, { uid: true });
-      moved = answer !== false;
-      const newUid = answer ? answer.uidMap?.get(decoded.uid) : undefined;
+      if (!answer) throw commandFailed(client, 'move the message');
+      moved = true;
+      const newUid = answer.uidMap?.get(decoded.uid);
       // The message has a new ID in its new folder.
-      if (answer && newUid && answer.uidValidity !== undefined) {
+      if (newUid && answer.uidValidity !== undefined) {
         movedTo = encodeImapRemoteId(value, String(answer.uidValidity), newUid);
       }
     }

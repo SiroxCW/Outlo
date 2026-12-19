@@ -2,6 +2,7 @@ import type { FetchMessageObject, ImapFlow } from 'imapflow';
 import type { RemoteMessage } from '../graph/mapping';
 import { parseCategories, type MailStore, type SyncFolder } from '../mail/store';
 import type { PageResult } from '../sync/messages';
+import { commandFailed } from './errors';
 import { categoriesOf, encodeImapRemoteId, keepsKeywords, toRemoteMessage } from './mapping';
 
 // The first page of a folder is small, so its newest mail shows quickly.
@@ -97,6 +98,14 @@ async function fetchHeaders(
   );
 }
 
+// The IDs of all messages of the open folder. A search without an answer is no empty folder:
+// taken as one, it would remove every message stored for the folder.
+async function allUids(client: ImapFlow): Promise<number[]> {
+  const uids = await client.search({ all: true }, { uid: true });
+  if (!Array.isArray(uids)) throw commandFailed(client, 'list the messages');
+  return uids;
+}
+
 const NOTHING: ImapPageResult = { changedFolderIds: [], more: false, arrived: [], compared: false };
 
 // Fetches and stores the next page of a folder's headers, newest first, or brings the folder up
@@ -135,8 +144,8 @@ export async function syncFolderPage(
       if (!pendingUids) {
         round = store.startFolderRound(folder.id);
         size = FIRST_PAGE_SIZE;
-        const all = mailbox.exists > 0 ? await client.search({ all: true }, { uid: true }) : [];
-        pendingUids = [...(all || [])].sort((a, b) => b - a);
+        const all = mailbox.exists > 0 ? await allUids(client) : [];
+        pendingUids = [...all].sort((a, b) => b - a);
       }
       const rest = pendingUids.slice(size);
       const fetched = await headers(pendingUids.slice(0, size));
@@ -263,10 +272,8 @@ export async function syncFolderPage(
         entries.map((entry) => encodeImapRemoteId(folder.remoteId, uidValidity, entry.uid)),
       );
     } else if (before && now.exists !== before.exists + added) {
-      const uids = now.exists > 0 ? await client.search({ all: true }, { uid: true }) : [];
-      onServer = new Set(
-        (uids || []).map((uid) => encodeImapRemoteId(folder.remoteId, uidValidity, uid)),
-      );
+      const uids = now.exists > 0 ? await allUids(client) : [];
+      onServer = new Set(uids.map((uid) => encodeImapRemoteId(folder.remoteId, uidValidity, uid)));
     }
     if (onServer) {
       const there = onServer;

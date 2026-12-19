@@ -286,6 +286,18 @@ export class FakeImapFlow {
     return this.current().messages.find((entry) => entry.uid === Number(uid));
   }
 
+  // A change of flags, a move or a removal that fails: the library answers false and throws
+  // nothing, whether the server refused the command or the connection broke meanwhile.
+  private sent(command: string): boolean {
+    try {
+      this.server.run(command);
+      return true;
+    } catch (error) {
+      if ((error as { responseStatus?: unknown }).responseStatus === undefined) this.close();
+      return false;
+    }
+  }
+
   async noop(): Promise<void> {
     this.server.run('noop');
     if (this.mailbox) this.select(this.mailbox.path);
@@ -322,10 +334,21 @@ export class FakeImapFlow {
     return this.mailbox;
   }
 
-  async search(query: { all?: boolean; header?: Record<string, string> }): Promise<number[]> {
+  // A search the server refuses answers false, one on a closed connection answers nothing.
+  async search(query: {
+    all?: boolean;
+    header?: Record<string, string>;
+  }): Promise<number[] | false | undefined> {
+    if (!this.mailbox) return undefined;
     const box = this.current();
     const wanted = query.header?.['message-id'];
-    this.server.run(`search ${box.path} ${wanted ? 'message-id' : 'all'}`);
+    try {
+      this.server.run(`search ${box.path} ${wanted ? 'message-id' : 'all'}`);
+    } catch (error) {
+      if ((error as { responseStatus?: unknown }).responseStatus !== undefined) return false;
+      this.close();
+      throw error;
+    }
     return box.messages
       .filter((entry) => wanted === undefined || entry.messageId.includes(wanted))
       .map((entry) => entry.uid);
@@ -407,9 +430,10 @@ export class FakeImapFlow {
 
   private store(uid: string, change: (flags: Set<string>) => void, flags: string[]): boolean {
     const box = this.current();
-    this.server.run(`flags ${box.path} ${uid} ${flags.join(' ')}`);
+    if (!this.sent(`flags ${box.path} ${uid} ${flags.join(' ')}`)) return false;
+    // A server takes a change of a message that is gone, and changes nothing.
     const found = this.find(uid);
-    if (!found) return false;
+    if (!found) return true;
     change(found.flags);
     // A folder that keeps no keywords forgets them at once.
     if (!this.server.keepsKeywords) {
@@ -429,10 +453,11 @@ export class FakeImapFlow {
 
   async messageMove(uid: string, destination: string) {
     const box = this.current();
-    this.server.run(`move ${box.path} ${uid} ${destination}`);
+    if (!this.sent(`move ${box.path} ${uid} ${destination}`)) return false;
+    if (!this.server.mailboxes.has(destination)) return false;
     const target = this.server.box(destination);
     const found = this.find(uid);
-    if (!found) return false;
+    if (!found) return { path: box.path, destination };
     this.server.remove(box.path, found.uid);
     const newUid = this.server.add(destination, { ...found, flags: [...found.flags] }, found.raw);
     const ids = { uidValidity: target.uidValidity, uidMap: new Map([[found.uid, newUid]]) };
@@ -441,8 +466,8 @@ export class FakeImapFlow {
 
   async messageDelete(uid: string): Promise<boolean> {
     const box = this.current();
-    this.server.run(`delete ${box.path} ${uid}`);
-    if (!this.find(uid)) return false;
+    if (!this.sent(`delete ${box.path} ${uid}`)) return false;
+    if (!this.find(uid)) return true;
     this.server.remove(box.path, Number(uid));
     return true;
   }

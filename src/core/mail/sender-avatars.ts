@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { resolveTxt } from 'node:dns/promises';
+import { findElements, withoutElements } from '@shared/elements';
 import { isPublicHttpUrl, type ImageLoader } from './remote-images';
 
 // Profile pictures for the senders in the message list. They come from the internet, so they
@@ -112,9 +113,11 @@ function unescapeAttr(value: string): string {
 }
 
 export function extractIconLinks(html: string, baseUrl: string): string[] {
-  const head = /<head\b[\s\S]*?<\/head>/i.exec(html)?.[0] ?? html.slice(0, 32 * 1024);
+  const [found] = findElements(html, 'head', 1);
+  const head = found ? html.slice(found.start, found.end) : html.slice(0, 32 * 1024);
   const scored: { url: string; score: number }[] = [];
-  for (const match of head.matchAll(/<link\b([^>]+)>/gi)) {
+  // A tag ends before the next one starts, so a page of tags that never end is read once.
+  for (const match of head.matchAll(/<link\b([^<>]+)>/gi)) {
     const attrs = match[1] ?? '';
     const rel = /\brel\s*=\s*["']([^"']+)["']/i.exec(attrs)?.[1]?.toLowerCase() ?? '';
     const tokens = rel.split(/\s+/);
@@ -143,10 +146,8 @@ export function extractIconLinks(html: string, baseUrl: string): string[] {
 }
 
 function sanitizeSvg(raw: Uint8Array): Uint8Array {
-  const cleaned = Buffer.from(raw)
-    .toString('utf8')
-    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
-    .replace(/<foreignObject\b[\s\S]*?<\/foreignObject>/gi, '')
+  const text = Buffer.from(raw).toString('utf8');
+  const cleaned = withoutElements(withoutElements(text, 'script'), 'foreignObject')
     .replace(/\bon[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
     .replace(/javascript:/gi, '');
   return Buffer.from(cleaned, 'utf8');

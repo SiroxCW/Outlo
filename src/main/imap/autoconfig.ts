@@ -9,6 +9,7 @@ import {
   isMicrosoftDomain,
   presetForDomain,
 } from '@shared/accounts';
+import { findElements } from '@shared/elements';
 
 const LOOKUP_TIMEOUT_MS = 3000;
 const MAX_CONFIG_BYTES = 256 * 1024;
@@ -42,13 +43,14 @@ function unescapeXml(value: string): string {
 }
 
 function firstTag(block: string, tag: string): string {
-  const match = new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`, 'i').exec(block);
-  return match ? unescapeXml(match[1]!) : '';
+  const [found] = findElements(block, tag, 1);
+  return found ? unescapeXml(found.body) : '';
 }
 
 function allTags(block: string, tag: string): string[] {
-  const matches = block.matchAll(new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`, 'gi'));
-  return [...matches].map((entry) => unescapeXml(entry[1]!)).filter(Boolean);
+  return findElements(block, tag)
+    .map((entry) => unescapeXml(entry.body))
+    .filter(Boolean);
 }
 
 function applyPlaceholders(template: string, email: string): string {
@@ -76,11 +78,8 @@ function parseServers(
   kind: 'imap' | 'smtp',
   email: string,
 ): ServerBlock[] {
-  const pattern = new RegExp(`<${tag}\\b([^>]*)>([\\s\\S]*?)</${tag}>`, 'gi');
   const servers: ServerBlock[] = [];
-  for (const match of xml.matchAll(pattern)) {
-    const attrs = match[1] ?? '';
-    const body = match[2] ?? '';
+  for (const { attrs, body } of findElements(xml, tag)) {
     const typeMatch = /\btype\s*=\s*["']([^"']+)["']/i.exec(attrs);
     if (typeMatch?.[1]?.toLowerCase() !== kind) continue;
     const hostname = firstTag(body, 'hostname').toLowerCase();
@@ -122,8 +121,8 @@ export function parseAutoconfigXml(
 ): AutoconfigResult | null {
   // A server left in a comment is no server of the provider.
   const live = xml.replace(XML_COMMENT, '');
-  const providerMatch = /<emailProvider\b[^>]*>([\s\S]*?)<\/emailProvider>/i.exec(live);
-  const scope = providerMatch ? providerMatch[1]! : live;
+  const [provider] = findElements(live, 'emailProvider', 1);
+  const scope = provider ? provider.body : live;
   const imap = pickBestServer(parseServers(scope, 'incomingServer', 'imap', email));
   if (!imap) return null;
   const smtp = pickBestServer(parseServers(scope, 'outgoingServer', 'smtp', email));

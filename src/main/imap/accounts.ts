@@ -105,11 +105,20 @@ function validateInput(raw: unknown): ImapAccountInput {
 }
 
 function formatConnectionError(phase: 'IMAP' | 'SMTP', error: unknown): string {
-  if (error instanceof AuthenticationFailure) {
-    return `${phase} sign-in failed: check your username and password (or app password).`;
-  }
-  const err = error as { code?: string; responseCode?: number; message?: string };
-  if (err?.responseCode === 535 || err?.code === 'EAUTH') {
+  const err = error as {
+    code?: string;
+    responseCode?: number;
+    message?: string;
+    authenticationFailed?: unknown;
+  };
+  // The IMAP library marks a refused password on the error of the command, which is not
+  // always an AuthenticationFailure.
+  if (
+    error instanceof AuthenticationFailure ||
+    err?.authenticationFailed === true ||
+    err?.responseCode === 535 ||
+    err?.code === 'EAUTH'
+  ) {
     return `${phase} sign-in failed: check your username and password (or app password).`;
   }
   if (err?.code === 'ENOTFOUND' || err?.code === 'EAI_AGAIN') {
@@ -140,6 +149,8 @@ async function verifyImapAndSmtp(
       input.imapSecurity === 'starttls' ? true : input.imapSecurity === 'none' ? false : undefined,
     auth: { user: input.username, pass: input.password },
     logger: false,
+    // The server is not told which operating system this is, nor its version.
+    clientInfo: { os: false },
     connectionTimeout: CONNECT_TIMEOUT_MS,
     greetingTimeout: 10_000,
   });

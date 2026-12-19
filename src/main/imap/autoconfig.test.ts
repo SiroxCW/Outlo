@@ -90,6 +90,17 @@ describe('parseAutoconfigXml', () => {
       smtpHost: 'smtp.example.org',
     });
   });
+
+  // The file comes from a server the user does not know yet, at its full size of 256 KB.
+  it.each([
+    ['server tags that never end', '<incomingServer '],
+    ['servers that are never closed', '<incomingServer type="imap">'],
+  ])('reads a file of %s in one pass', (_name, piece) => {
+    const xml = piece.repeat(Math.floor((256 * 1024) / piece.length));
+    const start = performance.now();
+    expect(parseAutoconfigXml(xml, 'alex@example.org', 'domain')).toBeNull();
+    expect(performance.now() - start).toBeLessThan(500);
+  });
 });
 
 describe('defaultFetchText', () => {
