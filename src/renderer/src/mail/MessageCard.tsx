@@ -34,9 +34,10 @@ import { t } from '../i18n';
 import { keysOf } from '../shell/shortcuts';
 import { darkTheme, lightTheme } from '../theme';
 import { CategoryTags } from './categories';
-import { formatAddresses, formatFullDate, formatSize } from './format';
+import { cleanDisplay, formatFullDate, formatRecipient, formatSize } from './format';
 import { MessageBody } from './MessageBody';
 import { printMessage } from './print';
+import { RecipientLine } from './RecipientLine';
 import { bodyAsShown, prepareMail } from './sanitize';
 
 const useStyles = makeStyles({
@@ -61,8 +62,23 @@ const useStyles = makeStyles({
   },
   clickable: { cursor: 'pointer' },
   people: { flexGrow: 1, minWidth: 0, lineHeight: '20px' },
-  sender: { fontWeight: tokens.fontWeightSemibold },
-  line: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  // The name gives way before the address does, however long a sender makes it, and neither
+  // can turn the direction of the other around.
+  senderLine: { display: 'flex', gap: '4px', minWidth: 0, whiteSpace: 'nowrap' },
+  sender: {
+    fontWeight: tokens.fontWeightSemibold,
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    unicodeBidi: 'isolate',
+  },
+  senderAddress: {
+    flexShrink: 0,
+    maxWidth: '100%',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    unicodeBidi: 'isolate',
+  },
   muted: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
   folder: { color: tokens.colorBrandForeground1, fontSize: tokens.fontSizeBase200 },
   categories: { flexWrap: 'wrap', marginTop: '4px' },
@@ -225,16 +241,23 @@ export function MessageCard({
       >
         <Avatar name={senderName} color="colorful" size={40} />
         <div className={styles.people}>
-          <div className={styles.line}>
-            <span className={styles.sender}>{senderName}</span> &lt;{message.from.address}&gt;
+          <div className={styles.senderLine} title={cleanDisplay(formatRecipient(message.from))}>
+            <span className={styles.sender}>{cleanDisplay(senderName)}</span>
+            <span className={styles.senderAddress}>
+              &lt;{cleanDisplay(message.from.address)}&gt;
+            </span>
           </div>
-          <div className={styles.line}>
-            {t('reading.to')} {formatAddresses(message.to, ownAddresses)}
-          </div>
+          <RecipientLine
+            label={t('reading.to')}
+            addresses={message.to}
+            ownAddresses={ownAddresses}
+          />
           {message.cc.length > 0 && (
-            <div className={styles.line}>
-              {t('reading.cc')} {formatAddresses(message.cc, ownAddresses)}
-            </div>
+            <RecipientLine
+              label={t('reading.cc')}
+              addresses={message.cc}
+              ownAddresses={ownAddresses}
+            />
           )}
           {folderName && <div className={styles.folder}>{folderName}</div>}
           <CategoryTags

@@ -31,7 +31,7 @@
     <main class="letter" id="main">
       <p class="label">The small print, in normal print</p>
       <h1>Privacy policy</h1>
-      <p class="date">Last updated: 2 December 2026</p>
+      <p class="date">Last updated: 7 December 2026</p>
 
       <div class="summary">
         <h2>In short</h2>
@@ -40,6 +40,10 @@
           <li>Your mail is stored on your computer. We never receive it.</li>
           <li>We run no servers that collect data from the app.</li>
           <li>The app has no telemetry, no analytics and no ads.</li>
+          <li>
+            Two things ask other servers than your provider: finding the settings of a mail server
+            when you add an account, and profile pictures, which stay off unless you switch them on.
+          </li>
         </ul>
       </div>
 
@@ -52,9 +56,9 @@
 
       <h2>What the app accesses</h2>
       <p>
-        When you add an account, you sign in at your provider. Today that is Microsoft; Gmail and
-        other mail servers are planned. With your permission the app can then read and change the
-        following data of that account:
+        When you add an account, you sign in at your provider: at Microsoft, or with your password
+        at the mail server of another provider (IMAP and SMTP). A sign-in with Google is planned.
+        The app can then read and change the following data of that account:
       </p>
       <ul>
         <li>messages, folders and attachments</li>
@@ -69,7 +73,9 @@
       <p>
         You can withdraw this permission at any time: for a personal Microsoft account under
         <a href="https://account.live.com/consent/Manage">App access</a>, for a work or school
-        account in <a href="https://myapps.microsoft.com">My Apps</a>.
+        account in <a href="https://myapps.microsoft.com">My Apps</a>. For an account on a mail
+        server, remove it from the app. If you want to be sure, change its password at your
+        provider.
       </p>
 
       <h2>Where your data is stored</h2>
@@ -127,9 +133,14 @@
 
       <h2>Who receives your data</h2>
       <p>
-        Nobody except your own mail provider. We have no access to your accounts, your mail or your
-        passwords. We do not sell, share or transfer your data, and we do not use it for advertising
-        or to train AI models.
+        Your mail goes to nobody except your own mail provider. We have no access to your accounts,
+        your mail or your passwords. We do not sell, share or transfer your data, and we do not use
+        it for advertising or to train AI models.
+      </p>
+      <p>
+        Two features give a small part of your data to others, as the next section describes: the
+        address you add as an account on a mail server, and, only with profile pictures switched on,
+        who sends you mail.
       </p>
 
       <h2>Connections the app makes</h2>
@@ -141,6 +152,22 @@
           To servers named in an email, but only if you allow it. Remote images are blocked by
           default, because they can be used to track whether you opened a message.
         </li>
+        <li>
+          To find the settings of a mail server, when you add an account with "Other (IMAP)" and
+          have typed its address in full. The app asks the provider that the domain of the address
+          names, which gets the address. It asks the list of mail providers that Mozilla keeps for
+          Thunderbird, which gets the domain only. And it looks the domain up in the name service of
+          the internet (DNS). An address at Microsoft is not looked up.
+        </li>
+        <li>
+          For profile pictures in the message list, only if you switch them on. They are off unless
+          you do, and the app says where they come from first. The logo of a company comes from the
+          website of the domain that the company registered, never from a name below it that could
+          stand for you alone, and its domain is looked up in DNS. The picture of a person comes
+          from Gravatar, a service of Automattic, which gets a code made from the address of the
+          sender (a hash), not the address. Both see the internet address of your computer and that
+          it asked. Nothing is fetched for mail in the junk folder.
+        </li>
       </ul>
       <p>
         The app does not look for new versions itself. Updates come through your package manager,
@@ -150,7 +177,9 @@
 
       <h2>Google user data</h2>
       <p>
-        Outlo Mail does not support Google accounts yet. Once it does, this applies: if you add a
+        Outlo Mail has no sign-in with Google yet. A Gmail mailbox can be added as a mail server,
+        with an app password from Google: then the app talks to the mail servers of Google and uses
+        none of its other services. Once there is a sign-in with Google, this applies: if you add a
         Google account, the app accesses your Gmail data only on your computer and only to provide
         the mail features described above. The use of information received from Google APIs adheres
         to the

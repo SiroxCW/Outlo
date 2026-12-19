@@ -1182,6 +1182,45 @@ describe('drafts', () => {
     expect(folder(drafts).totalCount).toBe(1);
   });
 
+  it('prefills a new draft from a mailto link in HTML or plain text, with signature', () => {
+    const sig = store.saveSignature({ accountId, name: 'Sig', html: '<p>Alex</p>' })!;
+    store.setSignatureDefaults(accountId, sig, null);
+    const mailto = {
+      to: [anna],
+      cc: [ben],
+      bcc: [cara],
+      subject: 'Hello',
+      body: 'Line 1\n<tag>',
+    };
+
+    const htmlId = store.createDraft({ kind: 'new', accountId, mailto }, 5_000)!.id;
+    expect(store.getDraft(htmlId)).toMatchObject({
+      kind: 'new',
+      to: [anna],
+      cc: [ben],
+      bcc: [cara],
+      subject: 'Hello',
+      text: '<p>Line 1</p><p>&lt;tag&gt;</p><p></p><p>Alex</p>',
+      plainText: false,
+    });
+    expect(store.getDraftToSend(htmlId)).toMatchObject({ bcc: [cara] });
+
+    const plainId = store.createDraft({ kind: 'new', accountId, mailto }, 5_000, true)!.id;
+    expect(store.getDraft(plainId)).toMatchObject({
+      kind: 'new',
+      to: [anna],
+      cc: [ben],
+      bcc: [cara],
+      subject: 'Hello',
+      text: 'Line 1\n<tag>\n\nAlex',
+      plainText: true,
+    });
+
+    // An untouched mailto draft is still removed when closed without edits.
+    expect(store.closeDraft(htmlId)).toEqual([drafts]);
+    expect(store.getDraft(htmlId)).toBeNull();
+  });
+
   it('answers all in the conversation of the message and quotes it, without the user', () => {
     const threadId = store.insertThread(accountId);
     const source = add({ threadId, from: anna, to: [me, ben], cc: [cara, me] });
@@ -1368,6 +1407,263 @@ describe('drafts', () => {
     expect(store.discardDraft(id)).toEqual([drafts]);
     expect(store.getMessage(id)).toBeNull();
     expect(folder(drafts).totalCount).toBe(0);
+  });
+
+  describe('another sender', () => {
+    let work: number;
+    let workDrafts: number;
+    const workMe = { name: 'Alex Work', address: 'alex@work.example' };
+    const listed = (folderId: number) =>
+      store.listMessages(folderId, 'all', 0, 10).messages.map((entry) => entry.id);
+
+    beforeEach(() => {
+      work = store.insertAccount('demo', 'alex@work.example', 'Alex Work', 1);
+      const base = { accountId: work, parentId: null, isFavorite: false };
+      workDrafts = store.insertFolder({ ...base, name: 'Drafts', role: 'drafts', sortOrder: 0 });
+    });
+
+    it('goes on in the Drafts folder of the other account with all it has', () => {
+      const { id } = store.createDraft({ kind: 'new', accountId }, 5_000, true)!;
+      store.saveDraft(id, { ...content('Hello Anna'), bcc: [ben] }, 5_100);
+      const changed = store.changeDraftAccount(
+        id,
+        work,
+        { ...content('Hello Anna, more'), cc: [cara], bcc: [ben] },
+        6_000,
+      )!;
+      expect(changed.id).not.toBe(id);
+      expect(changed.folderIds.sort()).toEqual([drafts, workDrafts].sort());
+      expect(store.getDraft(changed.id)).toMatchObject({
+        accountId: work,
+        kind: 'new',
+        from: workMe,
+        to: [anna],
+        cc: [cara],
+        bcc: [ben],
+        subject: 'Plans',
+        text: 'Hello Anna, more',
+        plainText: true,
+      });
+      // The one of the account before is gone: no provider ever had it.
+      expect(store.getDraft(id)).toBeNull();
+      expect(store.getMessage(id)).toBeNull();
+      expect(listed(drafts)).toEqual([]);
+      expect(listed(workDrafts)).toEqual([changed.id]);
+      expect([folder(drafts).totalCount, folder(workDrafts).totalCount]).toEqual([0, 1]);
+      // It was written in, so it stays when its editor closes.
+      expect(store.closeDraft(changed.id)).toEqual([]);
+      expect(store.getDraft(changed.id)).not.toBeNull();
+    });
+
+    it('takes the signature of the other account while nobody wrote in the text', () => {
+      const home = store.saveSignature({ accountId, name: 'Home', html: '<p>Alex</p>' })!;
+      const office = store.saveSignature({ accountId: work, name: 'W', html: '<p>A. Work</p>' })!;
+      store.setSignatureDefaults(accountId, home, null);
+      store.setSignatureDefaults(work, office, null);
+      const empty = { to: [], cc: [], bcc: [], subject: '' };
+
+      const fresh = store.createDraft({ kind: 'new', accountId })!.id;
+      const start = store.getDraft(fresh)!.text;
+      const moved = store.changeDraftAccount(fresh, work, { ...empty, text: start })!.id;
+      expect(store.getDraft(moved)!.text).toBe(`${SIGNATURE_GAP}<p>A. Work</p>`);
+      // Nobody wrote in it, so it still goes when its editor closes.
+      expect(store.closeDraft(moved)).toEqual([workDrafts]);
+      expect(store.getDraft(moved)).toBeNull();
+
+      // Recipients alone do not make the text one that somebody wrote.
+      const addressed = store.createDraft({ kind: 'new', accountId })!.id;
+      const kept = store.changeDraftAccount(addressed, work, { ...content(start), bcc: [] })!.id;
+      expect(store.getDraft(kept)).toMatchObject({
+        to: [anna],
+        subject: 'Plans',
+        text: `${SIGNATURE_GAP}<p>A. Work</p>`,
+      });
+      expect(store.closeDraft(kept)).toEqual([]);
+
+      // A text somebody wrote keeps what was written, and ends with the signature of the
+      // account that sends it now.
+      const move = (text: string, from = accountId, to = work, plain = false) => {
+        const written = store.createDraft({ kind: 'new', accountId: from }, 5_000, plain)!.id;
+        return store.getDraft(store.changeDraftAccount(written, to, content(text))!.id)!.text;
+      };
+      expect(move(`<p>Hello</p><p></p><p>Alex</p>`)).toBe('<p>Hello</p><p></p><p>A. Work</p>');
+      expect(move('<p>Alex</p>')).toBe('<p>A. Work</p>');
+      // A signature the user changed, or wrote below, is text like any other and stays.
+      expect(move('<p>Hello</p><p>Alex!</p>')).toBe('<p>Hello</p><p>Alex!</p>');
+      expect(move('<p>Alex</p><p>PS: call me</p>')).toBe('<p>Alex</p><p>PS: call me</p>');
+      // In plain text the same.
+      expect(move('Hello\n\nAlex', accountId, work, true)).toBe('Hello\n\nA. Work');
+      // To an account that signs with nothing, the signature of the other one goes.
+      const third = store.insertAccount('demo', 'alex@club.example', 'Alex Club', 2);
+      const base = { accountId: third, parentId: null, isFavorite: false };
+      store.insertFolder({ ...base, name: 'Drafts', role: 'drafts', sortOrder: 0 });
+      expect(move('<p>Hello</p><p></p><p>Alex</p>', accountId, third)).toBe('<p>Hello</p><p></p>');
+      // From an account that signs with nothing, the text stays as it was written.
+      expect(move('<p>Hello</p>', third, work)).toBe('<p>Hello</p>');
+
+      // Back to an account without a signature for new mail: an empty text stays empty.
+      store.setSignatureDefaults(accountId, null, null);
+      const back = store.createDraft({ kind: 'new', accountId: work })!.id;
+      const home2 = store.changeDraftAccount(back, accountId, {
+        ...empty,
+        text: store.getDraft(back)!.text,
+      })!.id;
+      expect(store.getDraft(home2)!.text).toBe('');
+      const blank = store.createDraft({ kind: 'new', accountId })!.id;
+      const work2 = store.changeDraftAccount(blank, work, { ...empty, text: '<p></p>' })!.id;
+      expect(store.getDraft(work2)!.text).toBe(`${SIGNATURE_GAP}<p>A. Work</p>`);
+    });
+
+    it('takes its files and the pictures of its text along', () => {
+      const { id } = store.createDraft({ kind: 'new', accountId })!;
+      const bytes = (name: string, content: number[]) => ({
+        name,
+        contentType: name.endsWith('.png') ? 'image/png' : 'text/plain',
+        content: new Uint8Array(content),
+      });
+      const [first, second] = store.addAttachments(id, [
+        bytes('a.txt', [1, 2, 3]),
+        bytes('b.txt', [4]),
+      ])!.attachments;
+      store.removeAttachment(id, second!.id);
+      store.addPicture(id, 'shown@outlo', bytes('shown.png', [9, 9]));
+      store.addPicture(id, 'left@outlo', bytes('left.png', [8]));
+      const text = '<p>Look <img src="cid:shown@outlo"></p>';
+      store.saveDraft(id, content(text));
+
+      const moved = store.changeDraftAccount(id, work, content(text))!.id;
+      const draft = store.getDraft(moved)!;
+      expect(draft.attachments.map((entry) => [entry.name, entry.size, entry.state])).toEqual([
+        ['a.txt', 3, 'ready'],
+      ]);
+      expect(draft.attachments[0]!.id).not.toBe(first!.id);
+      expect(store.getAttachment(draft.attachments[0]!.id)!.content).toEqual(
+        new Uint8Array([1, 2, 3]),
+      );
+      expect(draft.inlineImages.map((image) => image.contentId)).toEqual(['shown@outlo']);
+      expect(store.getMessage(moved)!.hasAttachments).toBe(true);
+      expect(store.getAttachment(first!.id)).toBeNull();
+    });
+
+    it('leaves nothing to send at the account before', () => {
+      const due = (account: number) =>
+        store.listDueDrafts(account, 99_000, 10).map((entry) => entry.messageId);
+      // Accounts with a provider, as only their drafts wait for one.
+      const home = store.insertAccount('graph', 'alex@home.example', 'Alex Home', 2);
+      const office = store.insertAccount('imap', 'alex@office.example', 'Alex Office', 3);
+      const remote = (owner: number, roles: ('drafts' | 'deleted')[]) => {
+        store.saveRemoteFolders(
+          owner,
+          roles.map((role, sortOrder) => ({
+            remoteId: `${owner}-${role}`,
+            parentRemoteId: null,
+            name: role,
+            role,
+            sortOrder,
+            totalCount: 0,
+            unreadCount: 0,
+          })),
+        );
+        const find = (role: string) =>
+          store.listFolders().find((entry) => entry.accountId === owner && entry.role === role)?.id;
+        return { drafts: find('drafts')!, deleted: find('deleted') };
+      };
+      const atHome = remote(home, ['drafts', 'deleted']);
+      const atOffice = remote(office, ['drafts']);
+
+      // The provider never had it.
+      const first = store.createDraft({ kind: 'new', accountId: home })!.id;
+      store.saveDraft(first, content('<p>One</p>'), 5_000);
+      expect(due(home)).toEqual([first]);
+      const one = store.changeDraftAccount(first, office, content('<p>One</p>'), 6_000)!.id;
+      expect([due(home), due(office)]).toEqual([[], [one]]);
+      expect(store.requestSend(first, 7_000)).toBeNull();
+      expect(store.getDraftToSend(first)).toBeNull();
+      expect(store.requestSend(one, 7_000)).not.toBeNull();
+      expect([due(home), due(office)]).toEqual([[], [one]]);
+      expect(store.getDraftToSend(one)).toMatchObject({ accountId: office, sending: true });
+      expect([store.waitingToSend('graph'), store.waitingToSend('imap')]).toEqual([[], [one]]);
+
+      // The provider has it: there it is a message in Deleted Items, which nothing sends.
+      const second = store.createDraft({ kind: 'new', accountId: home })!.id;
+      store.saveDraft(second, content('<p>Two</p>'), 8_000);
+      expect(store.draftCreated(home, second, 'remote-2')).toBe(true);
+      store.draftSaved(second, 1);
+      const two = store.changeDraftAccount(second, office, content('<p>Two</p>'), 9_000)!.id;
+      expect(store.getMessage(second)).toMatchObject({ accountId: home, folderId: atHome.deleted });
+      expect(store.getDraft(second)).toBeNull();
+      expect(store.requestSend(second, 9_500)).toBeNull();
+      expect(due(home)).toEqual([]);
+      const officeMe = { name: 'Alex Office', address: 'alex@office.example' };
+      expect(store.getDraft(two)).toMatchObject({ accountId: office, from: officeMe });
+      expect(store.getMessage(two)).toMatchObject({ accountId: office, from: officeMe });
+      expect(due(office)).toContain(two);
+
+      // A provider without a folder for deleted mail keeps its copy among its drafts. It is the
+      // old mail of the old account there, and still nothing that is sent.
+      const third = store.createDraft({ kind: 'new', accountId: office })!.id;
+      store.saveDraft(third, content('<p>Three</p>'), 10_000);
+      expect(store.draftCreated(office, third, 'remote-3')).toBe(true);
+      store.draftSaved(third, 1);
+      const three = store.changeDraftAccount(third, home, content('<p>Three</p>'), 11_000)!.id;
+      expect(store.getMessage(third)).toMatchObject({
+        accountId: office,
+        folderId: atOffice.drafts,
+      });
+      expect(store.getDraft(third)).toBeNull();
+      expect(store.requestSend(third, 11_500)).toBeNull();
+      expect(store.getDraft(three)).toMatchObject({
+        accountId: home,
+        from: { name: 'Alex Home', address: 'alex@home.example' },
+      });
+      expect(due(home)).toEqual([three]);
+      expect(due(office)).not.toContain(third);
+    });
+
+    it('keeps the draft where it is when it cannot go on elsewhere', () => {
+      const source = add({ from: anna });
+      const reply = store.createDraft({ kind: 'reply', messageId: source })!.id;
+      expect(store.changeDraftAccount(reply, work, content('<p>Hi</p>'))).toBeNull();
+      expect(store.getDraft(reply)!.accountId).toBe(accountId);
+
+      const { id } = store.createDraft({ kind: 'new', accountId })!;
+      store.saveDraft(id, content('<p>Hello</p>'));
+      // The same account: nothing to do.
+      expect(store.changeDraftAccount(id, accountId, content('<p>Hello</p>'))).toEqual({
+        id,
+        folderIds: [],
+      });
+      // An account without a Drafts folder, and one that does not exist.
+      const bare = store.insertAccount('demo', 'bare@mailbox.example', 'Bare', 2);
+      expect(store.changeDraftAccount(id, bare, content('<p>Hello</p>'))).toBeNull();
+      expect(store.changeDraftAccount(id, 999, content('<p>Hello</p>'))).toBeNull();
+      expect(store.changeDraftAccount(999, work, content('<p>Hello</p>'))).toBeNull();
+      // A draft on its way out.
+      store.requestSend(id, 9_000);
+      expect(store.changeDraftAccount(id, work, content('<p>Hello</p>'))).toBeNull();
+      expect(store.getDraft(id)!.accountId).toBe(accountId);
+      expect(listed(workDrafts)).toEqual([]);
+      expect(folder(workDrafts).totalCount).toBe(0);
+    });
+
+    it('keeps a draft written elsewhere whose file only the provider has', () => {
+      const elsewhere = add({ folderId: drafts, isDraft: true, subject: 'From the phone' });
+      store.saveBody(elsewhere, { contentType: 'html', content: '<p>Typed there</p>' }, [
+        { name: 'scan.pdf', contentType: 'application/pdf', size: 10, isInline: false },
+      ]);
+      const draft = store.openDraft(elsewhere)!;
+      expect(store.changeDraftAccount(elsewhere, work, { ...draft })).toBeNull();
+      expect(store.getDraft(elsewhere)!.accountId).toBe(accountId);
+      expect(listed(workDrafts)).toEqual([]);
+
+      // Without the file it goes on like any other.
+      const plain = add({ folderId: drafts, isDraft: true, subject: 'From the phone' });
+      store.saveBody(plain, { contentType: 'html', content: '<p>Typed there</p>' }, []);
+      const opened = store.openDraft(plain)!;
+      const moved = store.changeDraftAccount(plain, work, { ...opened })!.id;
+      expect(store.getDraft(moved)).toMatchObject({ accountId: work, subject: 'From the phone' });
+      expect(store.getDraft(moved)!.text).toContain('Typed there');
+    });
   });
 
   describe('attachments', () => {

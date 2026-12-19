@@ -153,9 +153,10 @@ export function ConversationPane({
                     id={entry.id}
                     size={several ? 'fit' : 'fill'}
                     dark={dark}
-                    showFrom={actions.showFrom}
+                    senders={actions.senders}
                     ownAddresses={actions.ownAddresses}
                     onClosed={actions.onClosed}
+                    onMoved={actions.onMoved}
                   />
                 </div>
               );

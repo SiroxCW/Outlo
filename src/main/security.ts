@@ -1,6 +1,8 @@
 import { shell, type Session, type WebContents } from 'electron';
-import { isSafeExternalUrl } from '@shared/links';
+import { WINDOW_OPEN_MAILTO } from '@shared/api';
+import { isSafeExternalUrl, parseMailtoUrl } from '@shared/links';
 import { DEV_CONTENT_SECURITY_POLICY } from './csp';
+import { watchLinks } from './page-links';
 import { isDevServer, isRendererUrl, rendererUrl } from './renderer-site';
 
 export function hardenSession(session: Session): void {
@@ -23,15 +25,35 @@ export function hardenSession(session: Session): void {
   }
 }
 
+function openMailto(contents: WebContents, url: string): boolean {
+  const mailto = parseMailtoUrl(url);
+  if (!mailto) return false;
+  if (isRendererUrl(contents.getURL())) contents.send(WINDOW_OPEN_MAILTO, mailto);
+  return true;
+}
+
 export function hardenWebContents(contents: WebContents): void {
+  // What a click on a link does: a mail link opens a new mail in the app, a web address the
+  // system browser.
+  const open = (url: string) => {
+    if (!openMailto(contents, url) && isSafeExternalUrl(url)) void shell.openExternal(url);
+  };
+
   contents.on('will-navigate', (event, url) => {
-    if (!isRendererUrl(url)) event.preventDefault();
+    if (isRendererUrl(url)) return;
+    event.preventDefault();
+    openMailto(contents, url);
+  });
+
+  contents.on('will-frame-navigate', (details) => {
+    if (openMailto(contents, details.url)) details.preventDefault();
   });
 
   contents.setWindowOpenHandler(({ url }) => {
-    if (isSafeExternalUrl(url)) void shell.openExternal(url);
+    open(url);
     return { action: 'deny' };
   });
+  watchLinks(contents, open);
 
   contents.on('will-attach-webview', (event) => event.preventDefault());
 }

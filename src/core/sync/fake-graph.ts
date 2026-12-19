@@ -55,6 +55,8 @@ export class FakeGraph {
   newIdOnMove = false;
   // The messages sent, in order, so a test sees one sent twice.
   readonly sent: string[] = [];
+  // The address of the mailbox, which is the sender of what it writes and sends.
+  address = 'me@remote.example';
   // Graph counts the size of an attachment a little larger than the file.
   attachmentSizeOverhead = 0;
   // The categories of the mailbox, as Outlook keeps them.
@@ -341,7 +343,7 @@ export class FakeGraph {
     const id = this.addMessage(drafts.id, {
       subject: '',
       bodyPreview: '',
-      from: { emailAddress: { name: 'Me', address: 'me@remote.example' } },
+      from: { emailAddress: { name: 'Me', address: this.address } },
       toRecipients: [],
       isRead: true,
       isDraft: true,
@@ -359,7 +361,7 @@ export class FakeGraph {
       conversationId: source.conversationId,
       subject: `${forward ? 'FW' : 'RE'}: ${source.subject ?? ''}`,
       bodyPreview: 'Quoted by the server',
-      from: { emailAddress: { name: 'Me', address: 'me@remote.example' } },
+      from: { emailAddress: { name: 'Me', address: this.address } },
       toRecipients: forward ? [] : [source.from ?? {}],
       isRead: true,
       isDraft: true,

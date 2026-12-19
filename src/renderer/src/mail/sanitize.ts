@@ -61,7 +61,7 @@ let used = new Set<string>();
 function cleanLink(node: Element): void {
   const href = node.getAttribute('href');
   if (href === null) return;
-  // Only complete web and mail addresses. They open in the system browser, never in the app.
+  // Only complete web and mail addresses. Web links open in the system browser, mailto links in the app.
   if (!isSafeExternalUrl(href)) {
     node.removeAttribute('href');
     return;
@@ -149,10 +149,10 @@ export function bodyAsShown(body: MessageBody, plainText: boolean): MessageBody 
   return { contentType: 'text', content: htmlToPlainText(body.content) };
 }
 
-// Plain text keeps its line breaks, and web addresses in it become links.
+// Plain text keeps its line breaks, and web or mailto addresses in it become links.
 function textToHtml(text: string): string {
   const html = text
-    .split(/(https?:\/\/[^\s<>"']+)/)
+    .split(/(https?:\/\/[^\s<>"']+|mailto:[^\s<>"']+)/i)
     .map((part, index) => {
       if (index % 2 === 0) return escapeHtml(part);
       // A full stop or bracket right after an address belongs to the sentence around it.

@@ -1,7 +1,7 @@
 import { Button, Spinner } from '@fluentui/react-components';
 import { MailMultipleRegular, MailRegular } from '@fluentui/react-icons';
 import type { RefObject } from 'react';
-import type { ResponseKind } from '@shared/api';
+import type { Account, ResponseKind } from '@shared/api';
 import type { OpenMessage } from '../core/useMessage';
 import { t } from '../i18n';
 import { Compose, type SentMessage } from './Compose';
@@ -42,12 +42,14 @@ export function PickedPlaceholder({ count, onClear }: { count: number; onClear()
 // What the reading pane does with messages: answering them, and closing a sent or thrown away
 // draft.
 export interface ReadingActions {
-  // Set when the user has more than one account, so a draft shows who writes it.
-  showFrom: boolean;
+  // The accounts a mail can be written from. A new mail offers them as its sender.
+  senders: Account[];
   // In All inboxes, own addresses are shown next to their name.
   ownAddresses?: ReadonlySet<string>;
   onRespond(kind: ResponseKind, messageId: number): void;
   onClosed(sourceId: number | null, sent?: SentMessage): void;
+  // A draft goes on as another one, in the account of the sender the user chose.
+  onMoved(id: number): void;
   // The open message keeps here how it is printed as it is shown, for the ribbon and Ctrl+P.
   printRef?: RefObject<(() => void) | undefined>;
   // Mail is shown as plain text, as the user chose.
@@ -64,10 +66,11 @@ interface ReadingPaneProps extends ReadingActions {
 export function ReadingPane({
   open,
   dark,
-  showFrom,
+  senders,
   ownAddresses,
   onRespond,
   onClosed,
+  onMoved,
   printRef,
   plainText,
 }: ReadingPaneProps) {
@@ -82,9 +85,10 @@ export function ReadingPane({
           id={message.id}
           size="fill"
           dark={dark}
-          showFrom={showFrom}
+          senders={senders}
           ownAddresses={ownAddresses}
           onClosed={onClosed}
+          onMoved={onMoved}
         />
       ) : (
         <MessageCard

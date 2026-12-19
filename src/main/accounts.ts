@@ -1,7 +1,9 @@
 import { ipcMain } from 'electron';
 import {
+  ACCOUNTS_ADD_IMAP,
   ACCOUNTS_ADD_MICROSOFT,
   ACCOUNTS_CANCEL_ADD,
+  ACCOUNTS_DISCOVER_IMAP,
   ACCOUNTS_REMOVE,
   SESSION_DELETE_ALL_DATA,
   SESSION_GET_INFO,
@@ -10,6 +12,8 @@ import {
   type SessionInfo,
 } from '@shared/api';
 import { isDemoSession, requestCore, setDemoSession } from './core-process';
+import { addImapAccount, cancelImapAdd, forgetImapAccount } from './imap/accounts';
+import { discoverImapConfig } from './imap/autoconfig';
 import { deleteAllLocalData } from './local-data';
 import {
   addMicrosoftAccount,
@@ -29,8 +33,27 @@ export function handleAccountRequests(): void {
     return addMicrosoftAccount();
   });
 
+  ipcMain.handle(ACCOUNTS_DISCOVER_IMAP, (_event, email: unknown) => {
+    if (!isTrustedSender(_event) || typeof email !== 'string') {
+      throw new Error('Not allowed');
+    }
+    return discoverImapConfig(email);
+  });
+
+  ipcMain.handle(
+    ACCOUNTS_ADD_IMAP,
+    (event, input: unknown): Promise<AddAccountResult> | AddAccountResult => {
+      if (!isTrustedSender(event)) return { status: 'failed', message: 'Not allowed' };
+      if (isDemoSession()) return { status: 'failed', message: 'Leave the demo first' };
+      return addImapAccount(input);
+    },
+  );
+
   ipcMain.on(ACCOUNTS_CANCEL_ADD, (event) => {
-    if (isTrustedSender(event)) cancelMicrosoftSignIn();
+    if (isTrustedSender(event)) {
+      cancelMicrosoftSignIn();
+      cancelImapAdd();
+    }
   });
 
   ipcMain.handle(ACCOUNTS_REMOVE, async (event, accountId: unknown) => {
@@ -38,6 +61,7 @@ export function handleAccountRequests(): void {
     const { provider, remoteId } = await requestCore('accounts.remove', { id: accountId });
     if (!remoteId) return;
     if (provider === 'web') await forgetWebAccount(remoteId);
+    else if (provider === 'imap') await forgetImapAccount(remoteId);
     else await forgetMicrosoftAccount(remoteId);
   });
 

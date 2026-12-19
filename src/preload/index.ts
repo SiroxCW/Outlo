@@ -1,9 +1,11 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import {
   CORE_PORT,
+  ACCOUNTS_ADD_IMAP,
   ACCOUNTS_ADD_MICROSOFT,
   ACCOUNTS_ADD_WEB,
   ACCOUNTS_CANCEL_ADD,
+  ACCOUNTS_DISCOVER_IMAP,
   ACCOUNTS_REMOVE,
   ATTACHMENTS_OPEN,
   ATTACHMENTS_SAVE,
@@ -23,6 +25,8 @@ import {
   WEB_SHOW,
   WEB_SNAPSHOT,
   WINDOW_GET_TITLE_BAR,
+  WINDOW_LINK_HOVERED,
+  WINDOW_OPEN_MAILTO,
   WINDOW_PRINT,
   WINDOW_SET_COLORS,
   WINDOW_SET_THEME,
@@ -30,6 +34,7 @@ import {
   WINDOW_SET_UNREAD,
   type CoreEvents,
   type CoreRequests,
+  type MailtoDraft,
   type NoticeTarget,
   type OutloBridge,
   type WebModule,
@@ -66,10 +71,22 @@ const bridge: OutloBridge = {
     setTheme: (theme) => ipcRenderer.send(WINDOW_SET_THEME, theme),
     print: (page) => ipcRenderer.invoke(WINDOW_PRINT, page),
     setUnreadCount: (count) => ipcRenderer.send(WINDOW_SET_UNREAD, count),
+    onOpenMailto: (listener) => {
+      const handler = (_event: unknown, mailto: MailtoDraft) => listener(mailto);
+      ipcRenderer.on(WINDOW_OPEN_MAILTO, handler);
+      return () => void ipcRenderer.removeListener(WINDOW_OPEN_MAILTO, handler);
+    },
+    onLinkHovered: (listener) => {
+      const handler = (_event: unknown, url: string) => listener(url);
+      ipcRenderer.on(WINDOW_LINK_HOVERED, handler);
+      return () => void ipcRenderer.removeListener(WINDOW_LINK_HOVERED, handler);
+    },
   },
   accounts: {
     addMicrosoft: () => ipcRenderer.invoke(ACCOUNTS_ADD_MICROSOFT),
     addWeb: (email, kind) => ipcRenderer.invoke(ACCOUNTS_ADD_WEB, email, kind),
+    discoverImap: (email) => ipcRenderer.invoke(ACCOUNTS_DISCOVER_IMAP, email),
+    addImap: (input) => ipcRenderer.invoke(ACCOUNTS_ADD_IMAP, input),
     cancelAdd: () => ipcRenderer.send(ACCOUNTS_CANCEL_ADD),
     remove: (accountId) => ipcRenderer.invoke(ACCOUNTS_REMOVE, accountId),
   },

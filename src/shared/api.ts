@@ -10,7 +10,7 @@ export interface CoreInfo {
 export interface Account {
   id: number;
   // 'graph' for a Microsoft account with its mail in the app, 'web' for an account in web mode,
-  // 'demo' for invented data.
+  // 'imap' for an IMAP/SMTP account, 'demo' for invented data.
   provider: string;
   email: string;
   displayName: string;
@@ -90,6 +90,15 @@ export interface Message extends MessageSummary {
 
 export type DraftKind = 'new' | 'reply' | 'replyAll' | 'forward';
 export type ResponseKind = Exclude<DraftKind, 'new'>;
+
+// What a mailto: link asks to put into a new mail.
+export interface MailtoDraft {
+  to: Address[];
+  cc: Address[];
+  bcc: Address[];
+  subject: string;
+  body: string;
+}
 
 // What the user edits in a draft.
 export interface DraftContent {
@@ -195,6 +204,8 @@ export const COMPOSE_FORMAT_SETTING = 'composeFormat';
 export type ComposeFormat = 'html' | 'text';
 // Whether the reading pane shows mail as plain text, the setting "ui.readPlain": "on" or "off".
 export const READ_PLAIN_SETTING = 'readPlain';
+// Whether the message list shows sender profile pictures, the setting "ui.listAvatars": "on" or "off".
+export const LIST_AVATARS_SETTING = 'listAvatars';
 
 // How much of the text of mail this computer keeps, the setting "ui.offline": that of the last
 // 30 days, of the last year, or all of it. Older mail brings its text when it is opened.
@@ -328,6 +339,8 @@ export type CoreRequests = {
   // occur in that message are fetched. The result maps each address to the picture as a data URL;
   // what could not be fetched is left out.
   'images.fetch': { params: { messageId: number; urls: string[] }; result: Record<string, string> };
+  // Fetches company logos (BIMI / site icon) or sender avatars as data URLs.
+  'avatars.fetch': { params: { addresses: string[] }; result: Record<string, string> };
   'messages.search': { params: { query: string; limit: number }; result: MessageSummary[] };
   // People to suggest while a recipient is typed, from the mail of the account.
   'people.suggest': {
@@ -368,7 +381,9 @@ export type CoreRequests = {
   // Starts a draft: a new message of an account, or an answer to or forward of a message.
   // Returns the ID of the draft, or null when the account has no Drafts folder.
   'drafts.create': {
-    params: { kind: 'new'; accountId: number } | { kind: ResponseKind; messageId: number };
+    params:
+      | { kind: 'new'; accountId: number; mailto?: MailtoDraft }
+      | { kind: ResponseKind; messageId: number };
     result: number | null;
   };
   // Opens a draft in the editor, also one written elsewhere. Null when it is no draft (any
@@ -380,6 +395,13 @@ export type CoreRequests = {
   // Returns the draft as it is then, or null when it is no draft (any more).
   'drafts.setFormat': {
     params: { id: number; plainText: boolean; content: DraftContent };
+    result: Draft | null;
+  };
+  // Writes a new mail from another account of the user. The draft starts again in the Drafts
+  // folder of that account with what the editor has, so the result is another draft: the one
+  // to go on with. Null when this draft cannot change its account, as an answer cannot.
+  'drafts.setAccount': {
+    params: { id: number; accountId: number; content: DraftContent };
     result: Draft | null;
   };
   // The editor closed, with what it had not saved yet. A draft nobody wrote in is removed.
@@ -431,6 +453,8 @@ export type CoreEvents = {
   'sync.changed': AccountSyncStatus[];
   // The provider refused to send a message. It is a draft again, with the reason.
   'drafts.refused': { id: number };
+  // A message was sent, but the server refused it for these recipients. The others got it.
+  'drafts.recipientsRefused': { subject: string; addresses: string[] };
   // New unread mail in an inbox, newest first. Not sent for what the first sync of a folder
   // brings in. The UI decides whether to announce it.
   'mail.arrived': { messages: MessageSummary[] };
@@ -449,7 +473,12 @@ export type CoreRequest = <Method extends keyof CoreRequests>(
 export type HostRequests = {
   // Adds the account, or returns the existing one if it was added before.
   'accounts.add': {
-    params: { provider: 'graph' | 'web'; remoteId: string; email: string; displayName: string };
+    params: {
+      provider: 'graph' | 'web' | 'imap';
+      remoteId: string;
+      email: string;
+      displayName: string;
+    };
     result: { id: number };
   };
   // Deletes the account with all its local data. Returns its ID at the provider.
@@ -476,9 +505,54 @@ export type TokenResult =
   | { status: 'offline' }
   | { status: 'failed'; message: string };
 
+export type MailSecurity = 'ssl' | 'starttls' | 'none';
+export type AutoconfigSource = 'ispdb' | 'domain' | 'srv' | 'preset' | 'guess';
+
+export interface ImapConfig {
+  email: string;
+  displayName: string;
+  username: string;
+  imapHost: string;
+  imapPort: number;
+  imapSecurity: MailSecurity;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecurity: MailSecurity;
+}
+
+export interface ImapAccountInput extends ImapConfig {
+  password: string;
+}
+
+export interface ImapSecrets extends ImapConfig {
+  password: string;
+}
+
+export interface AutoconfigResult {
+  found: boolean;
+  source: AutoconfigSource;
+  displayName?: string;
+  // The provider lets mail programs sign in only in ways the app does not have for mail
+  // servers, like the sign-in of Microsoft. A password will not work.
+  noPassword?: boolean;
+  username: string;
+  imapHost: string;
+  imapPort: number;
+  imapSecurity: MailSecurity;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecurity: MailSecurity;
+}
+
+export type ImapCredentialsResult =
+  | { status: 'ok'; config: ImapSecrets }
+  | { status: 'signInNeeded' }
+  | { status: 'failed'; message: string };
+
 // What the core asks of the main process. The main process keeps the sign-ins.
 export type HostServices = {
   'auth.getToken': { params: { remoteId: string; forceRefresh: boolean }; result: TokenResult };
+  'auth.getImapConfig': { params: { remoteId: string }; result: ImapCredentialsResult };
 };
 
 // Microsoft runs two versions of Outlook on the web. Which one an account belongs to cannot be
@@ -497,6 +571,8 @@ export interface AccountsBridge {
   addMicrosoft(): Promise<AddAccountResult>;
   // Adds an account in web mode. The address is only a label and a hint for the sign-in page.
   addWeb(email: string, kind: WebAccountKind): Promise<AddAccountResult>;
+  discoverImap(email: string): Promise<AutoconfigResult>;
+  addImap(input: ImapAccountInput): Promise<AddAccountResult>;
   cancelAdd(): void;
   remove(accountId: number): Promise<void>;
 }
@@ -609,6 +685,11 @@ export interface WindowBridge {
   print(page: string): Promise<PrintResult>;
   // The unread mail of the inboxes, shown on the app's icon by taskbars and docks that can.
   setUnreadCount(count: number): void;
+  // A mailto: link clicked in the app, to open a new mail with its fields filled in.
+  onOpenMailto(listener: (mailto: MailtoDraft) => void): () => void;
+  // The address of the link under the mouse, or of the one the keys moved to. Empty when there
+  // is none.
+  onLinkHovered(listener: (url: string) => void): () => void;
 }
 
 // What the preload script exposes to the UI as window.outlo.
@@ -642,8 +723,12 @@ export const WINDOW_SET_COLORS = 'window:set-colors';
 export const WINDOW_SET_THEME = 'window:set-theme';
 export const WINDOW_PRINT = 'window:print';
 export const WINDOW_SET_UNREAD = 'window:set-unread';
+export const WINDOW_OPEN_MAILTO = 'window:open-mailto';
+export const WINDOW_LINK_HOVERED = 'window:link-hovered';
 export const ACCOUNTS_ADD_MICROSOFT = 'accounts:add-microsoft';
 export const ACCOUNTS_ADD_WEB = 'accounts:add-web';
+export const ACCOUNTS_DISCOVER_IMAP = 'accounts:discover-imap';
+export const ACCOUNTS_ADD_IMAP = 'accounts:add-imap';
 export const ACCOUNTS_CANCEL_ADD = 'accounts:cancel-add';
 export const ACCOUNTS_REMOVE = 'accounts:remove';
 export const ATTACHMENTS_OPEN = 'attachments:open';

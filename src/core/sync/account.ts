@@ -44,6 +44,8 @@ export interface SyncEvents {
   statusChanged(): void;
   // The provider refused to send these messages.
   sendRefused(messageIds: number[]): void;
+  // A message went out, but the server refused it for some of its recipients.
+  recipientsRefused(subject: string, addresses: string[]): void;
   // New unread mail in an inbox, newest first.
   mailArrived(messages: MessageSummary[]): void;
 }

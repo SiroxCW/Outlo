@@ -6,10 +6,12 @@ import {
   DialogContent,
   DialogSurface,
   DialogTitle,
+  Dropdown,
   makeStyles,
   MessageBar,
   MessageBarBody,
   mergeClasses,
+  Option,
   Spinner,
   tokens,
   Tooltip,
@@ -21,6 +23,7 @@ import {
   MAX_ATTACHMENT_SIZE,
   MAX_PICTURE_SIZE,
   PICTURE_TYPES,
+  type Account,
   type Draft,
   type DraftAttachment,
   type DraftContent,
@@ -95,6 +98,12 @@ const useStyles = makeStyles({
     borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
   },
   fromLabel: { width: '32px' },
+  // The choice of the sender looks like the lines below it: no box, the line of the row below.
+  // In a narrow pane the address is cut, so the arrow stays in sight.
+  sender: { minWidth: '0', marginLeft: `calc(-1 * ${tokens.spacingHorizontalS})` },
+  senderButton: { gridTemplateColumns: '[content] minmax(0, 1fr) [icon] auto [end]' },
+  senderText: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  senderOption: { whiteSpace: 'nowrap' },
   lineButton: { minWidth: 'auto' },
   subject: {
     width: '100%',
@@ -216,6 +225,10 @@ function keepOpen(id: number): void {
   closing.delete(id);
 }
 
+// The draft that came of a change of the sender. Its editor starts with the focus where the
+// user was, on the choice of the sender.
+let senderChanged: number | undefined;
+
 // A message just sent, and how long it can still be taken back.
 export interface SentMessage {
   id: number;
@@ -228,12 +241,14 @@ interface ComposeProps {
   // Fill: alone in the pane. Fit: a card of a conversation.
   size: 'fill' | 'fit';
   dark: boolean;
-  // Set when the user has more than one account, so it is clear which one writes.
-  showFrom: boolean;
+  // The accounts a mail can be written from. With more than one, a new mail offers the choice.
+  senders: Account[];
   // In All inboxes, own addresses are shown next to their name.
   ownAddresses?: ReadonlySet<string>;
   // The draft was sent or thrown away. Its source is the message it answered, if that is stored.
   onClosed(sourceId: number | null, sent?: SentMessage): void;
+  // The draft goes on as another one, in the account of the sender the user chose.
+  onMoved(id: number): void;
 }
 
 const refusal = (reason: SendRefusal) =>
@@ -310,7 +325,15 @@ function pastedFile(src: string): NewFile | null {
 }
 
 // A draft in the editor, as in the reading pane of Outlook.
-export function Compose({ id, size, dark, showFrom, ownAddresses, onClosed }: ComposeProps) {
+export function Compose({
+  id,
+  size,
+  dark,
+  senders,
+  ownAddresses,
+  onClosed,
+  onMoved,
+}: ComposeProps) {
   const styles = useStyles();
   // Failed: a draft written elsewhere whose text could not be fetched.
   const [loaded, setLoaded] = useState<{ id: number; draft: Draft | null | 'failed' }>();
@@ -344,30 +367,38 @@ export function Compose({ id, size, dark, showFrom, ownAddresses, onClosed }: Co
       draft={loaded.draft}
       size={size}
       dark={dark}
-      showFrom={showFrom}
+      senders={senders}
       ownAddresses={ownAddresses}
       onClosed={onClosed}
       onFormat={(draft) => setLoaded({ id, draft })}
+      onSender={(draft) => {
+        // The new draft is here already, so its editor opens without a wait.
+        setLoaded({ id: draft.id, draft });
+        onMoved(draft.id);
+      }}
     />
   );
 }
 
 type Fields = Omit<DraftContent, 'text'>;
 
-interface DraftEditorProps extends Omit<ComposeProps, 'id'> {
+interface DraftEditorProps extends Omit<ComposeProps, 'id' | 'onMoved'> {
   draft: Draft;
   // The draft is written in the other format now.
   onFormat(draft: Draft): void;
+  // The draft goes on as this one, of another account.
+  onSender(draft: Draft): void;
 }
 
 function DraftEditor({
   draft,
   size,
   dark,
-  showFrom,
+  senders,
   ownAddresses,
   onClosed,
   onFormat,
+  onSender,
 }: DraftEditorProps) {
   const styles = useStyles();
   const plain = draft.plainText;
@@ -389,6 +420,18 @@ function DraftEditor({
     draft.sendError ? `${t('compose.notSent')} ${draft.sendError}` : undefined,
   );
   const [sending, setSending] = useState(false);
+  // An answer or forward belongs to the mailbox of its message. A new mail can come from any.
+  const choosesSender =
+    draft.kind === 'new' &&
+    senders.length > 1 &&
+    senders.some((account) => account.id === draft.accountId);
+  const [changingSender, setChangingSender] = useState(false);
+  const senderChoice = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (senderChanged !== draft.id) return;
+    senderChanged = undefined;
+    senderChoice.current?.focus();
+  }, [draft.id]);
   // A question before sending: no subject, or a file mentioned but none attached.
   const [ask, setAsk] = useState<'subject' | 'attachment'>();
   const [attachments, setAttachments] = useState(draft.attachments);
@@ -476,8 +519,13 @@ function DraftEditor({
           }),
         ],
     content: plain ? plainTextToHtml(draft.text) : draft.text,
-    // Answers start in the text, a new mail in the To line.
-    autofocus: draft.kind === 'reply' || draft.kind === 'replyAll' ? 'start' : false,
+    // Answers start in the text, a new mail in the first empty line (To, subject, then text).
+    autofocus:
+      draft.kind === 'reply' ||
+      draft.kind === 'replyAll' ||
+      (draft.to.length > 0 && draft.subject !== '')
+        ? 'start'
+        : false,
     editorProps: {
       attributes: { 'aria-label': t('compose.text'), role: 'textbox' },
       // Pictures in pasted or dropped HTML become pictures of the mail. In plain text, pasted
@@ -737,6 +785,31 @@ function DraftEditor({
     if (switched === undefined) setNotice(t('compose.formatFailed'));
   };
 
+  // Writes the mail from another account. The draft starts again there with what the editor
+  // has, so this editor is done and one for the new draft takes over.
+  const changeSender = async (accountId: number) => {
+    if (closed.current || accountId === draft.accountId) return;
+    closed.current = true;
+    setChangingSender(true);
+    window.clearTimeout(timer.current);
+    const wasDirty = dirty.current;
+    dirty.current = false;
+    await queue.current;
+    const moved = await window.outlo
+      .request('drafts.setAccount', { id: draft.id, accountId, content: content() })
+      .catch(() => null);
+    if (moved) {
+      senderChanged = moved.id;
+      onSender(moved);
+      return;
+    }
+    closed.current = false;
+    dirty.current = wasDirty;
+    if (wasDirty) changed();
+    setChangingSender(false);
+    setNotice(t('compose.senderNotChanged'));
+  };
+
   // The ribbon reaches the draft through these, always with what the editor has now.
   const insertSignature = (html: string) =>
     editor
@@ -806,6 +879,8 @@ function DraftEditor({
   };
 
   const discard = async () => {
+    // Not while the draft is sent or changes its sender: what follows decides about it.
+    if (closed.current) return;
     closed.current = true;
     window.clearTimeout(timer.current);
     await queue.current;
@@ -817,6 +892,9 @@ function DraftEditor({
   // a file but has none. The core checks the recipients again and keeps what the editor has in
   // any case.
   const send = async (confirmed: { subject?: boolean; attachment?: boolean } = {}) => {
+    // Not twice, and not while the draft changes its sender: then the new draft is the one to
+    // send, from its editor, where the user sees who it comes from.
+    if (closed.current) return;
     const next = content();
     const everyone = [...next.to, ...next.cc, ...next.bcc];
     if (everyone.length === 0) return setNotice(refusal('noRecipients'));
@@ -950,18 +1028,48 @@ function DraftEditor({
         </MessageBar>
       )}
       <div className={styles.fields}>
-        {showFrom && (
-          <div className={styles.from}>
-            <span className={styles.fromLabel}>{t('compose.from')}</span>
-            {ownAddresses ? formatAddress(draft.from, ownAddresses) : draft.from.address}
-          </div>
-        )}
+        <div className={styles.from}>
+          <span className={styles.fromLabel}>{t('compose.from')}</span>
+          {choosesSender ? (
+            <Dropdown
+              ref={senderChoice}
+              className={styles.sender}
+              appearance="filled-lighter"
+              aria-label={t('compose.from')}
+              value={draft.from.address}
+              button={{
+                className: styles.senderButton,
+                children: <span className={styles.senderText}>{draft.from.address}</span>,
+              }}
+              // The list is as wide as its addresses, not as narrow as the pane may be, and
+              // opens towards the middle of the window, where there is room for it.
+              positioning={{ align: 'end', matchTargetSize: undefined }}
+              selectedOptions={[String(draft.accountId)]}
+              disabled={sending || changingSender}
+              onOptionSelect={(_event, data) => void changeSender(Number(data.optionValue))}
+            >
+              {senders.map((account) => (
+                <Option
+                  key={account.id}
+                  className={styles.senderOption}
+                  value={String(account.id)}
+                  text={account.email}
+                >
+                  {account.email}
+                </Option>
+              ))}
+            </Dropdown>
+          ) : ownAddresses ? (
+            formatAddress(draft.from, ownAddresses)
+          ) : (
+            draft.from.address
+          )}
+        </div>
         <RecipientField
           label={t('compose.to')}
           value={values.to}
           onChange={(value) => setField('to', value)}
-          autoFocus={draft.kind === 'new' || draft.kind === 'forward'}
-          ownAddresses={ownAddresses}
+          autoFocus={(draft.kind === 'new' || draft.kind === 'forward') && draft.to.length === 0}
           suggest={suggestPeople}
         >
           {!showCc && (
@@ -990,7 +1098,6 @@ function DraftEditor({
             label={t('compose.cc')}
             value={values.cc}
             onChange={(value) => setField('cc', value)}
-            ownAddresses={ownAddresses}
             suggest={suggestPeople}
           />
         )}
@@ -999,7 +1106,6 @@ function DraftEditor({
             label={t('compose.bcc')}
             value={values.bcc}
             onChange={(value) => setField('bcc', value)}
-            ownAddresses={ownAddresses}
             suggest={suggestPeople}
           />
         )}
@@ -1007,6 +1113,11 @@ function DraftEditor({
           className={styles.subject}
           placeholder={t('compose.subject')}
           aria-label={t('compose.subject')}
+          autoFocus={
+            (draft.kind === 'new' || draft.kind === 'forward') &&
+            draft.to.length > 0 &&
+            draft.subject === ''
+          }
           value={values.subject}
           onChange={(event) => setField('subject', event.target.value)}
         />

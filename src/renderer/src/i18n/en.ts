@@ -43,6 +43,15 @@ export const en = {
   'ribbon.systemTitleBar': 'System title bar',
   'ribbon.layout': 'Layout',
   'ribbon.conversations': 'Group into conversations',
+  'settings.avatars': 'Show profile pictures',
+  'avatars.title': 'Show profile pictures?',
+  'avatars.text':
+    'Profile pictures are fetched from the internet. No other part of the message list is.',
+  'avatars.where':
+    'The logo of a company comes from the website of its domain. The picture of a person comes from Gravatar, which gets a code made from the address of that person. Both can see the internet address of your computer, and that it asked.',
+  'avatars.junk':
+    'Nothing is fetched for mail in the junk folder. You can switch this off at any time.',
+  'avatars.turnOn': 'Show pictures',
 
   'folders.allInboxes': 'All inboxes',
   'folders.favorites': 'Favorites',
@@ -94,6 +103,8 @@ export const en = {
   'sending.undo': 'Undo',
   'sending.tooLate': 'Too late to undo. The message is on its way.',
   'sending.refused': "A message wasn't sent",
+  'sending.notEveryone': 'A message did not reach everyone',
+  'sending.refusedFor': 'The mail server refused it for:',
   'sending.open': 'Open',
   'sending.dismiss': 'Dismiss',
 
@@ -127,6 +138,9 @@ export const en = {
   'add.modeWeb': 'Web mode',
   'add.modeWebText':
     'Outlo Mail shows Outlook on the web for this account. It needs no permission to your mailbox, keeps none of your mail and also works when your company or school blocks the full app.',
+  'add.modeOther': 'Other (IMAP)',
+  'add.modeOtherText':
+    'Connect an IMAP and SMTP account. More sign-in options such as Gmail will follow.',
   'add.fullHint': 'The sign-in opens in your web browser. Outlo Mail never sees your password.',
   'add.webHint': 'You sign in inside the app, on the page of Microsoft.',
   'add.webLimits':
@@ -134,7 +148,28 @@ export const en = {
   'add.kindWork': 'Work or school account',
   'add.kindPersonal': 'Personal account',
   'add.webOffer': 'Until then you can use the account in web mode.',
-  'add.others': 'Gmail and other providers follow in a later version.',
+  'add.imapEmail': 'Email address',
+  'add.imapName': 'Your name (optional)',
+  'add.imapPassword': 'Password or app password',
+  'add.imapUsername': 'Username',
+  'add.imapDiscovering': 'Looking up mail server settings...',
+  'add.imapDiscovered': 'Mail server settings filled in automatically. You can adjust them below.',
+  'add.imapGuessed':
+    'Could not auto-detect settings for this domain. Check the server settings below.',
+  'add.imapIncoming': 'Incoming (IMAP)',
+  'add.imapOutgoing': 'Outgoing (SMTP)',
+  'add.imapHost': 'Server host',
+  'add.imapPort': 'Port',
+  'add.imapSecurity': 'Security',
+  'add.securitySsl': 'SSL/TLS',
+  'add.securityStarttls': 'STARTTLS',
+  'add.securityNone': 'None',
+  'add.imapRedetect': 'Detect again',
+  'add.imapChecking': 'Connecting and verifying IMAP and SMTP settings...',
+  'add.imapNoPassword':
+    'The provider of this address does not let mail apps sign in with a password. For a Microsoft account, choose the full app or web mode above.',
+  'add.imapUnencrypted':
+    'Without encryption, others can read your password and your mail on the way. Choose SSL/TLS or STARTTLS if the server offers it.',
   'add.noKeyring':
     'No keyring was found on this system. Your sign-in is stored on this computer with weak protection only.',
   'add.waitingTitle': 'Continue in your browser',
@@ -261,6 +296,7 @@ export const en = {
   'compose.savedAt': 'Draft saved at',
   'compose.saveFailed': 'The draft could not be saved.',
   'compose.from': 'From',
+  'compose.senderNotChanged': 'This draft cannot be sent from another account.',
   'compose.to': 'To',
   'compose.cc': 'Cc',
   'compose.suggestions': 'Suggested people',
@@ -304,6 +340,12 @@ export const en = {
   'compose.linkRemove': 'Remove link',
   'reading.to': 'To:',
   'reading.cc': 'Cc:',
+  'reading.oneMore': '+1 other',
+  'reading.others': '+{count} others',
+  'reading.showMore': 'Show more',
+  'reading.showLess': 'Show less',
+  'reading.showRecipients': 'Show all recipients',
+  'reading.hideRecipients': 'Show fewer recipients',
   'reading.noSubject': '(No subject)',
   'reading.loading': 'Loading message',
   'reading.previewOnly': 'Only the beginning of this message is available.',

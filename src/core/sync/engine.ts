@@ -5,6 +5,7 @@ import { pipeline } from 'node:stream/promises';
 import type { ReadableStream } from 'node:stream/web';
 import type { AccountSyncStatus, HostServices, OfflineChoice } from '@shared/api';
 import { GraphClient, OfflineError, SignInNeededError, type Fetch } from '../graph/client';
+import { ImapAccountSync } from '../imap/sync';
 import type { MailStore, StoredAttachment } from '../mail/store';
 import { AccountSync, type SyncEvents } from './account';
 
@@ -43,9 +44,11 @@ function createTokenSource(requestHost: RequestHost, remoteId: string) {
   };
 }
 
-// Runs one sync per Microsoft account.
+type AnyAccountSync = AccountSync | ImapAccountSync;
+
+// Runs one sync per native account (Microsoft Graph or IMAP/SMTP).
 export class SyncEngine {
-  private readonly accounts = new Map<number, AccountSync>();
+  private readonly accounts = new Map<number, AnyAccountSync>();
   private readonly clients = new Map<number, GraphClient>();
 
   constructor(private readonly options: SyncEngineOptions) {}
@@ -53,10 +56,15 @@ export class SyncEngine {
   // Call after accounts were added or removed. An account that is added again syncs right away.
   refresh(): void {
     const { store, fetch, requestHost, events, offline } = this.options;
-    const wanted = new Map(store.listRemoteAccounts('graph').map((entry) => [entry.id, entry]));
+    const graphAccounts = store.listRemoteAccounts('graph');
+    const imapAccounts = store.listRemoteAccounts('imap');
+    const wantedIds = new Set([
+      ...graphAccounts.map((entry) => entry.id),
+      ...imapAccounts.map((entry) => entry.id),
+    ]);
 
     for (const [accountId, sync] of this.accounts) {
-      if (wanted.has(accountId)) {
+      if (wantedIds.has(accountId)) {
         sync.syncNow();
         continue;
       }
@@ -64,7 +72,8 @@ export class SyncEngine {
       this.accounts.delete(accountId);
       this.clients.delete(accountId);
     }
-    for (const { id, remoteId } of wanted.values()) {
+
+    for (const { id, remoteId } of graphAccounts) {
       if (this.accounts.has(id)) continue;
       const client = new GraphClient({ fetch, getToken: createTokenSource(requestHost, remoteId) });
       const sync = new AccountSync({ accountId: id, client, store, events, offline });
@@ -72,6 +81,21 @@ export class SyncEngine {
       this.clients.set(id, client);
       void sync.run();
     }
+
+    for (const { id, remoteId } of imapAccounts) {
+      if (this.accounts.has(id)) continue;
+      const sync = new ImapAccountSync({
+        accountId: id,
+        remoteId,
+        requestHost,
+        store,
+        events,
+        offline,
+      });
+      this.accounts.set(id, sync);
+      void sync.run();
+    }
+
     events.statusChanged();
   }
 
@@ -95,6 +119,11 @@ export class SyncEngine {
 
   // Fetches an attachment from its provider and writes it to a file.
   async downloadAttachment(attachment: StoredAttachment, path: string): Promise<void> {
+    const sync = this.accounts.get(attachment.accountId);
+    if (sync instanceof ImapAccountSync) {
+      await sync.downloadAttachment(attachment, path);
+      return;
+    }
     const client = this.clients.get(attachment.accountId);
     if (!client || !attachment.remoteId || !attachment.messageRemoteId) {
       throw new Error('This attachment has no content that could be saved');
@@ -115,6 +144,14 @@ export class SyncEngine {
 
   syncNow(): void {
     for (const sync of this.accounts.values()) sync.syncNow();
+  }
+
+  // The user signed in to an account again. An account on a mail server leaves the settings it
+  // keeps and reads the new ones. A Microsoft account keeps only a token for the same account,
+  // which stays good until it runs out.
+  settingsChanged(accountId: number): void {
+    const sync = this.accounts.get(accountId);
+    if (sync instanceof ImapAccountSync) sync.settingsChanged();
   }
 
   // Sends the changes the user just made, instead of at the next check.

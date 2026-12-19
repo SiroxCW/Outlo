@@ -18,7 +18,7 @@ import {
 import type { Address } from '@shared/api';
 import { t } from '../i18n';
 import { endsAddress, isValidAddress, parseAddresses, takesSuggestion } from './addresses';
-import { formatAddress } from './format';
+import { formatRecipient } from './format';
 
 // The most people suggested below a line.
 const SHOWN = 8;
@@ -41,7 +41,11 @@ const useStyles = makeStyles({
     gap: '4px',
     padding: '4px 0',
   },
-  tags: { display: 'flex', flexWrap: 'wrap', gap: '4px' },
+  tags: { display: 'flex', flexWrap: 'wrap', gap: '4px', minWidth: 0, maxWidth: '100%' },
+  // A tag is never wider than its line. A name and address too long for it go on in the next
+  // line of the tag, so the address, at the end, stays in sight.
+  tag: { maxWidth: '100%', height: 'auto', boxSizing: 'border-box' },
+  tagText: { whiteSpace: 'normal', overflowWrap: 'anywhere' },
   invalid: { color: tokens.colorPaletteRedForeground1 },
   input: {
     flexGrow: 1,
@@ -91,8 +95,6 @@ interface RecipientFieldProps {
   autoFocus?: boolean;
   // Buttons at the end of the line, like Cc and Bcc.
   children?: ReactNode;
-  // In All inboxes, own addresses are shown next to their name.
-  ownAddresses?: ReadonlySet<string>;
   // People who fit what was typed, best first.
   suggest?(query: string): Promise<Address[]>;
 }
@@ -105,7 +107,6 @@ export function RecipientField({
   onChange,
   autoFocus,
   children,
-  ownAddresses,
   suggest,
 }: RecipientFieldProps) {
   const styles = useStyles();
@@ -211,9 +212,13 @@ export function RecipientField({
                 dismissible
                 shape="circular"
                 title={entry.address}
-                className={isValidAddress(entry.address) ? undefined : styles.invalid}
+                className={mergeClasses(
+                  styles.tag,
+                  !isValidAddress(entry.address) && styles.invalid,
+                )}
+                primaryText={{ className: styles.tagText }}
               >
-                {formatAddress(entry, ownAddresses)}
+                {formatRecipient(entry)}
               </Tag>
             ))}
           </TagGroup>

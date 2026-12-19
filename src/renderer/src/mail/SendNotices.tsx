@@ -48,8 +48,8 @@ function useNoticeRoom(holder: RefObject<HTMLDivElement | null>): number {
 }
 
 // Notices about sending at the bottom of the window, as in Outlook: the time to undo a message
-// just sent, and a message the provider refused after its editor closed. onOpen opens a message
-// that is a draft again.
+// just sent, a message the provider refused after its editor closed, and one that did not reach
+// all its recipients. onOpen opens a message that is a draft again.
 export function useSendNotices(onOpen: (id: number) => void, openId: number | undefined) {
   const toasterId = useId('sending');
   const { dispatchToast, dismissToast } = useToastController(toasterId);
@@ -121,6 +121,33 @@ export function useSendNotices(onOpen: (id: number) => void, openId: number | un
             ),
           )
           .catch(() => undefined);
+      }),
+    [dispatchToast, dismissToast],
+  );
+
+  // A message that went out, but not to everyone: the server refused some recipients. Without
+  // this the message would look as if all of them got it.
+  useEffect(
+    () =>
+      window.outlo.subscribe((event) => {
+        if (event.type !== 'drafts.recipientsRefused') return;
+        const { subject, addresses } = event.payload;
+        const toastId = `incomplete-${Date.now()}`;
+        dispatchToast(
+          <Toast>
+            <ToastTitle>{t('sending.notEveryone')}</ToastTitle>
+            <ToastBody>
+              {subject || t('reading.noSubject')}
+              <br />
+              {t('sending.refusedFor')} {addresses.join(', ')}
+            </ToastBody>
+            <ToastFooter>
+              <Link onClick={() => dismissToast(toastId)}>{t('sending.dismiss')}</Link>
+            </ToastFooter>
+          </Toast>,
+          // It stays until the user saw it.
+          { toastId, intent: 'warning', timeout: -1 },
+        );
       }),
     [dispatchToast, dismissToast],
   );

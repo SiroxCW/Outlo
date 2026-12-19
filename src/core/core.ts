@@ -30,6 +30,7 @@ import {
   type HostServices,
   type ListFilter,
   type ListOptions,
+  type MailtoDraft,
   type MessageFilter,
   type MoveRole,
   type NewFile,
@@ -50,6 +51,7 @@ import {
 } from './demo/seeder';
 import type { Fetch } from './graph/client';
 import { RemoteImages, type ImageLoader } from './mail/remote-images';
+import { SenderAvatars } from './mail/sender-avatars';
 import { MailStore } from './mail/store';
 import { indexStoredTexts } from './mail/text-index';
 import { offlineSince } from './sync/account';
@@ -138,6 +140,17 @@ function draftContent(value: unknown): DraftContent {
   };
 }
 
+function mailtoDraft(value: unknown): MailtoDraft {
+  const input = check.record(value, 'mailto');
+  return {
+    to: check.addressList(input.to, 'mailto.to', MAX_RECIPIENTS),
+    cc: check.addressList(input.cc, 'mailto.cc', MAX_RECIPIENTS),
+    bcc: check.addressList(input.bcc, 'mailto.bcc', MAX_RECIPIENTS),
+    subject: check.text(input.subject, 'mailto.subject', 2000),
+    body: check.text(input.body, 'mailto.body', MAX_DRAFT_TEXT),
+  };
+}
+
 // The core without any Electron code, so tests can run it under plain Node.
 export function createCore(options: CoreOptions) {
   const startedAt = Date.now();
@@ -147,10 +160,14 @@ export function createCore(options: CoreOptions) {
   let seeding: Promise<void> = Promise.resolve();
   let engine: SyncEngine | undefined;
   const remoteImages = options.loadImage ? new RemoteImages(options.loadImage) : undefined;
+  const senderAvatars = options.loadImage
+    ? new SenderAvatars({ loadImage: options.loadImage })
+    : undefined;
   const accounts = store.listAccounts();
   log.info('Opened the database', {
     accounts: accounts.length,
     graph: accounts.filter((entry) => entry.provider === 'graph').length,
+    imap: accounts.filter((entry) => entry.provider === 'imap').length,
     web: accounts.filter((entry) => entry.provider === 'web').length,
     demo: accounts.filter((entry) => entry.provider === 'demo').length,
   });
@@ -247,6 +264,12 @@ export function createCore(options: CoreOptions) {
           .textList(input.urls, 'urls', MAX_IMAGE_URLS, 4000)
           .filter((url) => content.includes(url) || content.includes(url.replaceAll('&', '&amp;')));
         return remoteImages.fetch(urls);
+      },
+
+      'avatars.fetch': async (params) => {
+        if (!senderAvatars) return {};
+        const input = check.record(params, 'params');
+        return senderAvatars.fetch(check.textList(input.addresses, 'addresses', 50, 320));
       },
 
       'messages.search': (params) => {
@@ -376,7 +399,11 @@ export function createCore(options: CoreOptions) {
         const kind = check.oneOf(input.kind, 'kind', DRAFT_KINDS);
         const created = store.createDraft(
           kind === 'new'
-            ? { kind, accountId: check.id(input.accountId, 'accountId') }
+            ? {
+                kind,
+                accountId: check.id(input.accountId, 'accountId'),
+                ...(input.mailto !== undefined && { mailto: mailtoDraft(input.mailto) }),
+              }
             : { kind, messageId: check.id(input.messageId, 'messageId') },
           Date.now(),
           store.getSetting(`${UI_SETTINGS}${COMPOSE_FORMAT_SETTING}`) === 'text',
@@ -413,6 +440,19 @@ export function createCore(options: CoreOptions) {
         announce(folderIds, false);
         if (folderIds.length > 0) engine?.sendChanges();
         return store.getDraft(id);
+      },
+
+      'drafts.setAccount': (params) => {
+        const input = check.record(params, 'params');
+        const changed = store.changeDraftAccount(
+          check.id(input.id, 'id'),
+          check.id(input.accountId, 'accountId'),
+          draftContent(input.content),
+        );
+        if (!changed) return null;
+        announce(changed.folderIds, true);
+        engine?.sendChanges();
+        return store.getDraft(changed.id);
       },
 
       'drafts.close': (params) => {
@@ -541,12 +581,14 @@ export function createCore(options: CoreOptions) {
       'accounts.add': (params) => {
         const input = check.record(params, 'params');
         const id = store.addAccount(
-          check.oneOf(input.provider, 'provider', ['graph', 'web'] as const),
+          check.oneOf(input.provider, 'provider', ['graph', 'web', 'imap'] as const),
           check.text(input.remoteId, 'remoteId', 200),
           check.text(input.email, 'email', 320),
           check.text(input.displayName, 'displayName', 200),
         );
         server.emit('accounts.changed', undefined);
+        // An account that was added before leaves its old settings. A new one has none yet.
+        engine?.settingsChanged(id);
         engine?.refresh();
         return { id };
       },
@@ -720,6 +762,8 @@ export function createCore(options: CoreOptions) {
           messagesChanged: (folderIds) => server.emit('messages.changed', { folderIds }),
           statusChanged: () => engine && server.emit('sync.changed', engine.status()),
           sendRefused: (ids) => ids.forEach((id) => server.emit('drafts.refused', { id })),
+          recipientsRefused: (subject, addresses) =>
+            server.emit('drafts.recipientsRefused', { subject, addresses }),
           mailArrived: (messages) => server.emit('mail.arrived', { messages }),
         },
       });

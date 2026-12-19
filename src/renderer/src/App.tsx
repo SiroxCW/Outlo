@@ -12,6 +12,7 @@ import {
   COMPOSE_FORMAT_SETTING,
   DEFAULT_OFFLINE,
   DEFAULT_UNDO_SEND,
+  LIST_AVATARS_SETTING,
   NOTIFY_CHOICES,
   NOTIFY_SETTING,
   NOTIFY_SOUND_SETTING,
@@ -23,6 +24,7 @@ import {
   type CoreRequests,
   type FolderRole,
   type ListFilter,
+  type MailtoDraft,
   type MessageFilter,
   type MessageSummary,
   type MoveRole,
@@ -36,6 +38,7 @@ import {
 } from '@shared/api';
 import { AddAccountDialog } from './accounts/AddAccountDialog';
 import { DeleteDataDialog } from './accounts/DeleteDataDialog';
+import { AvatarsDialog } from './shell/AvatarsDialog';
 import { RemoveAccountDialog } from './accounts/RemoveAccountDialog';
 import { WebAccountView } from './accounts/WebAccountView';
 import { Welcome } from './accounts/Welcome';
@@ -81,6 +84,7 @@ import { SearchResults } from './mail/SearchResults';
 import { SignaturesDialog } from './mail/SignaturesDialog';
 import { useSendNotices } from './mail/SendNotices';
 import { AppBar } from './shell/AppBar';
+import { HoveredLink } from './shell/HoveredLink';
 import { Ribbon } from './shell/Ribbon';
 import { SettingsMenu } from './shell/SettingsMenu';
 import { useShortcuts } from './shell/shortcuts';
@@ -174,6 +178,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
   // Open: the account the signature settings start with.
   const [signaturesFor, setSignaturesFor] = useState<{ accountId: number | undefined }>();
   const [deletingData, setDeletingData] = useState(false);
+  const [askingAvatars, setAskingAvatars] = useState(false);
   const setDemo = (demo: boolean) => void window.outlo.session.setDemo(demo);
   const [folderWidth, setFolderWidth] = useState(() => Number(settings.get('folderWidth', '240')));
   const [listWidth, setListWidth] = useState(() => Number(settings.get('listWidth', '360')));
@@ -245,12 +250,13 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
   const [openChildren, setOpenChildren] = useState<MessageSummary[]>([]);
   // The rows picked in this list, as it shows them now.
   const activePicked = picked && picked.source === source && !searching ? picked : undefined;
-  const pickedRows = activePicked?.rows.map((row) => {
+  const shownNow = (row: PickedRow): PickedRow => {
     const entry = row.child
       ? openChildren.find((child) => child.id === row.entry.id)
       : source?.peek(row.entry.id)?.entry;
     return entry ? { ...row, entry } : row;
-  });
+  };
+  const pickedRows = activePicked?.rows.map(shownNow);
   // Picks rows of the list: one opens, two or more stay picked, none closes what is open.
   const pick = (rows: PickedRow[]) => {
     if (rows.length < 2) {
@@ -286,7 +292,9 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
       .map((entry) => entry.id);
     return ids.includes(message.id) ? ids : [message.id];
   };
-  const rowsOf = (target: Target) => (target === 'selection' ? pickedRows : target);
+  // Rows of their own were taken when their menu opened. The menu stays open while it ticks a
+  // category, so it has to see them as they are now.
+  const rowsOf = (target: Target) => (target === 'selection' ? pickedRows : target.map(shownNow));
   // The messages an action is for.
   const targetIds = (target: Target, reach: Reach) => {
     const rows = rowsOf(target);
@@ -377,6 +385,27 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
     if (id !== null) setSelection({ id, child: false });
   };
   const respond = (kind: ResponseKind, messageId: number) => void startDraft({ kind, messageId });
+  // A mailto: link writes from the account of the open message, or else the writing account.
+  const openMailto = (mailto: MailtoDraft) => {
+    const candidates = [
+      message?.accountId,
+      writingAccountId,
+      ...mailAccounts.map((entry) => entry.id),
+    ];
+    const accountId = candidates.find(
+      (id) =>
+        id !== undefined &&
+        folders.some((entry) => entry.accountId === id && entry.role === 'drafts'),
+    );
+    if (accountId === undefined) return;
+    setChosenWebAccountId(undefined);
+    void startDraft({ kind: 'new', accountId, mailto });
+  };
+  const openMailtoRef = useRef(openMailto);
+  useEffect(() => {
+    openMailtoRef.current = openMailto;
+  });
+  useEffect(() => window.outlo.window.onOpenMailto((mailto) => openMailtoRef.current(mailto)), []);
 
   // What can be done with the open message, for the ribbon and the keys. Deleting in Deleted
   // Items would delete for good, which is not offered yet.
@@ -454,6 +483,12 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
   const offline = OFFLINE_CHOICES.includes(savedOffline) ? savedOffline : DEFAULT_OFFLINE;
   const composePlain = settings.get(COMPOSE_FORMAT_SETTING, 'html') === 'text';
   const readPlain = settings.get(READ_PLAIN_SETTING, 'off') === 'on';
+  const showAvatars = settings.get(LIST_AVATARS_SETTING, 'off') === 'on';
+  // Profile pictures come from the internet. The user is told so before they are switched on.
+  const setAvatars = (on: boolean) => {
+    if (on) setAskingAvatars(true);
+    else settings.set(LIST_AVATARS_SETTING, 'off');
+  };
   useNewMailNotices(notify, notifySound);
   // A click on a notice opens its message in its folder, or the inbox of its account. All
   // inboxes stay open when they are, as new mail shows there too. A notice of Outlook on the
@@ -501,7 +536,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
   // The open message puts here how it is printed as shown, with the pictures the user loaded.
   const printRef = useRef<() => void>(undefined);
   const reading = {
-    showFrom: mailAccounts.length > 1 || (allInboxes && !searching),
+    senders: mailAccounts,
     ownAddresses,
     printRef,
     plainText: readPlain,
@@ -511,6 +546,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
       setSelection(sourceId === null ? undefined : { id: sourceId, child: false });
       if (sent) notices.sent(sent.id, sent.undoMs);
     },
+    onMoved: (id: number) => setSelection({ id, child: false }),
   };
 
   // An account in web mode is shown when the user picked it, or when there is no mail to show.
@@ -614,6 +650,8 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
               onDemo={setDemo}
               conversations={conversations}
               onConversations={setConversations}
+              avatars={showAvatars}
+              onAvatars={setAvatars}
               undoSend={undoSend}
               onUndoSend={(seconds) => settings.set(UNDO_SEND_SETTING, String(seconds))}
               notify={notify}
@@ -660,6 +698,8 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
                   onDemo={setDemo}
                   conversations={conversations}
                   onConversations={setConversations}
+                  avatars={showAvatars}
+                  onAvatars={setAvatars}
                   compose={compose}
                   onSignatures={(accountId) => setSignaturesFor({ accountId })}
                   moveOpen={moveOpen}
@@ -740,6 +780,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
                         removing !== undefined ||
                         signaturesFor !== undefined ||
                         deletingData ||
+                        askingAvatars ||
                         settingsOpen
                       }
                       // Only once Outlook is open, and only where the app is dark: a light app
@@ -761,6 +802,8 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
                           <SearchResults
                             query={search}
                             selectedId={selectedId}
+                            folders={folders}
+                            showAvatars={showAvatars}
                             onSelect={(selected) => setSelection({ id: selected.id, child: false })}
                           />
                         ) : (
@@ -775,6 +818,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
                             state={state}
                             selectedId={selectedId}
                             selectedChild={selection?.child === true}
+                            showAvatars={showAvatars}
                             onFilter={setInboxFilter}
                             onView={changeView}
                             onSelect={(selected, child) => setSelection({ id: selected.id, child })}
@@ -849,6 +893,15 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
           />
         )}
         {deletingData && <DeleteDataDialog onClose={() => setDeletingData(false)} />}
+        {askingAvatars && (
+          <AvatarsDialog
+            onTurnOn={() => {
+              settings.set(LIST_AVATARS_SETTING, 'on');
+              setAskingAvatars(false);
+            }}
+            onClose={() => setAskingAvatars(false)}
+          />
+        )}
         {signaturesFor && (
           <SignaturesDialog
             accounts={mailAccounts}
@@ -862,6 +915,7 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
           onClose={() => setMenu(undefined)}
         />
         {notices.toaster}
+        <HoveredLink />
       </CategoriesProvider>
     </FluentProvider>
   );

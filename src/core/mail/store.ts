@@ -17,6 +17,7 @@ import type {
   ListEntry,
   ListFilter,
   ListOptions,
+  MailtoDraft,
   Message,
   MessageBody,
   MessageFilter,
@@ -32,7 +33,7 @@ import { MAX_CATEGORIES, MAX_CONVERSATION_SIZE, MAX_SIGNATURES, PICTURE_TYPES } 
 import { transaction, type Database } from '../db/database';
 import { categoryNames, type RemoteMessage } from '../graph/mapping';
 import type { RemoteCategory } from '../sync/categories';
-import { htmlToPlainText } from '@shared/plain-text';
+import { htmlToPlainText, plainTextToHtml } from '@shared/plain-text';
 import {
   buildQuote,
   convertDraft,
@@ -204,6 +205,8 @@ export interface DraftToSend {
   attempts: number;
   // The user asked to send it, and whether a request to send it already left.
   sending: boolean;
+  // When the user asked to send it. The same for every try to send it.
+  sendRequestedAt: number | null;
   sendAttempted: boolean;
   subject: string;
   to: Address[];
@@ -782,7 +785,7 @@ export class MailStore {
   // messages they answer or forward. Returns how many texts went.
   dropTextsBefore(before: number): number {
     const messages = `SELECT m.id FROM messages m JOIN accounts a ON a.id = m.account_id
-       WHERE a.provider = 'graph' AND m.remote_id IS NOT NULL AND m.is_draft = 0
+       WHERE a.provider IN ('graph', 'imap') AND m.remote_id IS NOT NULL AND m.is_draft = 0
          AND m.received_at < ?
          AND NOT EXISTS (SELECT 1 FROM drafts d WHERE d.message_id = m.id OR d.source_id = m.id)`;
     return this.transaction(() => {
@@ -1207,6 +1210,10 @@ export class MailStore {
     });
   }
 
+  setMessageRemoteId(messageId: number, remoteId: string | null): void {
+    this.sql('UPDATE messages SET remote_id = ? WHERE id = ?').run(remoteId, messageId);
+  }
+
   // Reads a folder from the start again, when it is not certain what the provider has there.
   restartFolderSync(accountId: number, folderRemoteId: string): void {
     this.sql(
@@ -1271,7 +1278,9 @@ export class MailStore {
   // A draft in plain text when the user writes so, and an answer to a message in plain text
   // also, as Outlook answers in the format of the message.
   createDraft(
-    request: { kind: 'new'; accountId: number } | { kind: ResponseKind; messageId: number },
+    request:
+      | { kind: 'new'; accountId: number; mailto?: MailtoDraft }
+      | { kind: ResponseKind; messageId: number },
     now = Date.now(),
     plainText = false,
   ): { id: number; folderIds: number[] } | null {
@@ -1290,27 +1299,30 @@ export class MailStore {
     ).get(accountId);
     if (!account || !folder) return null;
 
-    let recipients: { to: Address[]; cc: Address[] } = { to: [], cc: [] };
+    let recipients: { to: Address[]; cc: Address[]; bcc: Address[] } = { to: [], cc: [], bcc: [] };
     let subject = '';
     let quote = '';
+    let initialBody = '';
     let sourceRemoteId: string | null = null;
-    if (source && request.kind !== 'new') {
-      recipients = responseRecipients(request.kind, source, account.email);
+    if (request.kind === 'new' && request.mailto) {
+      recipients = {
+        to: request.mailto.to,
+        cc: request.mailto.cc,
+        bcc: request.mailto.bcc,
+      };
+      subject = request.mailto.subject;
+      initialBody = request.mailto.body;
+    } else if (source && request.kind !== 'new') {
+      recipients = { ...responseRecipients(request.kind, source, account.email), bcc: [] };
       subject = responseSubject(request.kind, source.subject);
       quote = buildQuote(source, source.body, source.preview);
       sourceRemoteId = this.getRemoteMessage(source.id)?.remoteId ?? null;
     }
-    // The text starts with the signature the account chose, below an empty line to write on.
-    // Untouched, the draft still goes when it is closed.
-    const signature = this.sql(
-      `SELECT html FROM signatures WHERE account_id = ?
-         AND ${request.kind === 'new' ? 'for_new' : 'for_replies'} = 1 LIMIT 1`,
-    ).get(accountId);
     const plain = plainText || source?.body?.contentType === 'text';
     if (plain) quote = htmlToPlainText(quote);
-    let text = '';
-    if (signature && plain) text = `\n\n${htmlToPlainText(signature.html as string)}`;
-    else if (signature) text = SIGNATURE_GAP + (signature.html as string);
+    // Untouched, the draft still goes when it is closed.
+    const text = this.draftStart(accountId, request.kind === 'new', plain, initialBody);
+    const bccJson = JSON.stringify(recipients.bcc);
     return this.transaction(() => {
       const id = this.insertMessage({
         accountId,
@@ -1319,7 +1331,8 @@ export class MailStore {
         subject,
         preview: draftPreview(text, quote, plain),
         from: { name: account.displayName, address: account.email },
-        ...recipients,
+        to: recipients.to,
+        cc: recipients.cc,
         receivedAt: now,
         isRead: true,
         isFlagged: false,
@@ -1329,18 +1342,21 @@ export class MailStore {
         isDraft: true,
       });
       // A round that reads the folder from the start meanwhile must not take it for gone.
-      this.sql('UPDATE messages SET sync_round = ? WHERE id = ?').run(
+      this.sql('UPDATE messages SET sync_round = ?, bcc_recipients = ? WHERE id = ?').run(
         folder.sync_round as number,
+        bccJson,
         id,
       );
       this.sql(
-        `INSERT INTO drafts (message_id, kind, source_id, source_remote_id, text, quote, format)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO drafts (message_id, kind, source_id, source_remote_id, bcc_recipients, text,
+           quote, format)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         id,
         request.kind,
         source?.id ?? null,
         sourceRemoteId,
+        bccJson,
         text,
         quote,
         plain ? 'text' : 'html',
@@ -1359,6 +1375,94 @@ export class MailStore {
       this.addCounts(folder.id as number, 1, 0);
       return { id, folderIds: this.threadFolders(id) };
     });
+  }
+
+  // The signature the account chose for new mail or for answers, as a draft in that format has
+  // it. Empty when it chose none.
+  private signatureOf(accountId: number, isNew: boolean, plain: boolean): string {
+    const signature = this.sql(
+      `SELECT html FROM signatures WHERE account_id = ?
+         AND ${isNew ? 'for_new' : 'for_replies'} = 1 LIMIT 1`,
+    ).get(accountId);
+    if (!signature) return '';
+    return plain ? htmlToPlainText(signature.html as string) : (signature.html as string);
+  }
+
+  // The text a draft starts with: the signature the account chose, below an empty line to write
+  // on, and above both what a mail link brought.
+  private draftStart(accountId: number, isNew: boolean, plain: boolean, initialBody = ''): string {
+    const sig = this.signatureOf(accountId, isNew, plain);
+    if (plain) {
+      if (initialBody && sig) return `${initialBody}\n\n${sig}`;
+      return sig ? `\n\n${sig}` : initialBody;
+    }
+    const bodyHtml = initialBody ? plainTextToHtml(initialBody) : '';
+    if (bodyHtml && sig) return `${bodyHtml}<p></p>${sig}`;
+    return sig ? SIGNATURE_GAP + sig : bodyHtml;
+  }
+
+  // A new mail is written from another account of the user. A draft is in the Drafts folder of
+  // its account and is sent by its provider, so it starts again there with all it has, and the
+  // one of the account before is thrown away. The signature follows the sender: a text nobody
+  // wrote in gives way to the start of the new account, and a text that still ends with the
+  // signature of the account before ends with the one of the new account instead. A signature
+  // the user changed or moved stays, as nothing tells it from the text. content is what the
+  // editor has.
+  // Null when the draft cannot change its account: an answer or forward belongs to the mailbox
+  // of its message, a file may be at the provider only, the draft may wait to be sent, and the
+  // account needs a Drafts folder.
+  changeDraftAccount(
+    id: number,
+    accountId: number,
+    content: DraftContent,
+    now = Date.now(),
+  ): { id: number; folderIds: number[] } | null {
+    const old = this.sql(
+      `SELECT d.kind, d.format, d.send_requested_at, m.account_id FROM drafts d
+       JOIN messages m ON m.id = d.message_id WHERE d.message_id = ?`,
+    ).get(id);
+    if (!old || old.kind !== 'new' || old.send_requested_at !== null) return null;
+    if (old.account_id === accountId) return { id, folderIds: [] };
+    const files = this.sql(
+      `SELECT a.name, a.content_type, a.is_inline, a.content_id, c.content FROM attachments a
+       LEFT JOIN attachment_contents c ON c.attachment_id = a.id
+       WHERE a.message_id = ? AND coalesce(a.pending, '') NOT IN ('remove', 'unused')
+       ORDER BY a.id`,
+    ).all(id);
+    if (files.some((file) => file.content === null)) return null;
+
+    const plain = old.format === 'text';
+    const created = this.createDraft({ kind: 'new', accountId }, now, plain);
+    if (!created) return null;
+    const folderIds = new Set(created.folderIds);
+    const blank = (text: string) =>
+      (plain ? text : /<img\b/i.test(text) ? text : htmlToPlainText(text)).trim() === '';
+    const before = old.account_id as number;
+    const start = this.draftStart(before, true, plain);
+    const signature = this.signatureOf(before, true, plain);
+    let text = content.text;
+    if (text === start || (blank(text) && blank(start))) {
+      text = this.draftStart(accountId, true, plain);
+    } else if (signature !== '' && text.endsWith(signature)) {
+      text = text.slice(0, -signature.length) + this.signatureOf(accountId, true, plain);
+    }
+    for (const folderId of this.saveDraft(created.id, { ...content, text }, now)) {
+      folderIds.add(folderId);
+    }
+    const toFile = (file: (typeof files)[number]): NewFile => ({
+      name: file.name as string,
+      contentType: file.content_type as string,
+      content: file.content as Uint8Array,
+    });
+    const attached = files.filter((file) => file.is_inline !== 1);
+    if (attached.length > 0) this.addAttachments(created.id, attached.map(toFile));
+    for (const file of files) {
+      if (file.is_inline === 1 && file.content_id !== null) {
+        this.addPicture(created.id, file.content_id as string, toFile(file));
+      }
+    }
+    for (const folderId of this.discardDraft(id, now)) folderIds.add(folderId);
+    return { id: created.id, folderIds: [...folderIds] };
   }
 
   getDraft(id: number): Draft | null {
@@ -1796,6 +1900,7 @@ export class MailStore {
       savedVersion: row.saved_version as number,
       attempts: row.attempts as number,
       sending: row.send_requested_at !== null,
+      sendRequestedAt: row.send_requested_at as number | null,
       sendAttempted: row.send_attempted === 1,
       subject: row.subject as string,
       to: JSON.parse(row.to_recipients as string) as Address[],
@@ -1958,6 +2063,45 @@ export class MailStore {
       this.sql(
         `DELETE FROM attachments WHERE message_id = ? AND remote_id IS NULL
            AND pending IN ('inherited', 'remove')`,
+      ).run(messageId);
+      this.updateHasAttachments(messageId);
+      const folder = this.sql('SELECT folder_id FROM messages WHERE id = ?').get(messageId);
+      return folder ? [folder.folder_id as number] : [];
+    });
+  }
+
+  // A provider that takes a draft whole, like a mail server, brings no files itself and gives
+  // them no IDs. A file the draft has from elsewhere, as from the message it forwards, is fetched
+  // and kept here.
+  keepAttachment(id: number, content: Uint8Array): void {
+    this.transaction(() => {
+      this.sql(
+        `INSERT INTO attachment_contents (attachment_id, content) VALUES (?, ?)
+         ON CONFLICT (attachment_id) DO UPDATE SET content = excluded.content`,
+      ).run(id, content);
+      this.sql(
+        `UPDATE attachments SET remote_id = NULL,
+           pending = CASE WHEN pending = 'inherited' THEN NULL ELSE pending END WHERE id = ?`,
+      ).run(id);
+    });
+  }
+
+  // Such a provider has the draft now, with all its files: none of them waits any more. They
+  // stay here. A picture that left the text is kept for undo. Returns the folder of the draft.
+  draftFilesSaved(messageId: number): number[] {
+    return this.transaction(() => {
+      this.sql(
+        `UPDATE attachments SET remote_id = NULL, pending = 'unused'
+         WHERE message_id = ? AND pending = 'remove' AND is_inline = 1
+           AND EXISTS (SELECT 1 FROM attachment_contents WHERE attachment_id = attachments.id)`,
+      ).run(messageId);
+      this.sql("DELETE FROM attachments WHERE message_id = ? AND pending = 'remove'").run(
+        messageId,
+      );
+      this.sql(
+        `UPDATE attachments SET remote_id = NULL, upload_url = NULL, upload_offset = 0,
+           pending = CASE WHEN pending = 'upload' THEN NULL ELSE pending END
+         WHERE message_id = ?`,
       ).run(messageId);
       this.updateHasAttachments(messageId);
       const folder = this.sql('SELECT folder_id FROM messages WHERE id = ?').get(messageId);
@@ -2132,14 +2276,18 @@ export class MailStore {
   }
 
   // A request to send left for the provider. Until it is known how it ended, the message is not
-  // sent again.
-  sendAttempted(messageId: number): void {
-    this.sql('UPDATE drafts SET send_attempted = 1 WHERE message_id = ?').run(messageId);
+  // sent again. False once the provider answered that it did not take the message.
+  sendAttempted(messageId: number, attempted = true): void {
+    this.sql('UPDATE drafts SET send_attempted = ? WHERE message_id = ?').run(
+      attempted ? 1 : 0,
+      messageId,
+    );
   }
 
   // The provider sent the message. With immutable IDs, its copy in Sent Items keeps the ID, so
-  // the message goes there here as well. Returns the folders whose content changed.
-  draftSent(messageId: number, now = Date.now()): number[] {
+  // the message goes there here as well. Without keep, the provider files a copy of its own
+  // that the sync brings, and the one here goes. Returns the folders whose content changed.
+  draftSent(messageId: number, now = Date.now(), keep = true): number[] {
     return this.transaction(() => {
       // Without a provider, the files of a forward are still those of the forwarded message.
       // They are copied, so they open from the sent message too.
@@ -2178,7 +2326,7 @@ export class MailStore {
       if (!message) return [...folderIds];
       const from = message.folder_id as number;
       const unread = message.is_read ? 0 : 1;
-      if (sent && sent.id !== from) {
+      if (sent && keep && sent.id !== from) {
         this.placeMessage(messageId, sent);
         this.sql('UPDATE messages SET received_at = ?, is_read = 1 WHERE id = ?').run(
           now,
@@ -2187,7 +2335,7 @@ export class MailStore {
         this.addCounts(from, -1, -unread);
         this.addCounts(sent.id as number, 1, 0);
         folderIds.add(sent.id as number);
-      } else if (!sent) {
+      } else if (!sent || !keep) {
         // Without a Sent Items folder here, the sync brings the copy once it is there.
         this.sql('DELETE FROM messages WHERE id = ?').run(messageId);
         this.addCounts(from, -1, -unread);
@@ -2461,6 +2609,31 @@ export class MailStore {
         syncPending: row.sync_pending as number,
         syncRound: row.sync_round as number,
       }));
+  }
+
+  // Known messages of a folder with what a mail server keeps as flags of a message, to compare
+  // them with what the server has. The categories are the stored text, a JSON list of names.
+  listFolderMessageStates(
+    folderId: number,
+  ): { remoteId: string; isRead: boolean; isFlagged: boolean; categories: string }[] {
+    return this.sql(
+      `SELECT remote_id, is_read, is_flagged, categories FROM messages
+       WHERE folder_id = ? AND remote_id IS NOT NULL`,
+    )
+      .all(folderId)
+      .map((row) => ({
+        remoteId: row.remote_id as string,
+        isRead: row.is_read === 1,
+        isFlagged: row.is_flagged === 1,
+        categories: row.categories as string,
+      }));
+  }
+
+  // The names of the categories of an account, in their order.
+  categoryNames(accountId: number): string[] {
+    return this.sql('SELECT name FROM categories WHERE account_id = ? ORDER BY position')
+      .all(accountId)
+      .map((row) => row.name as string);
   }
 
   // Makes the local folders of an account match the list. Returns whether anything changed.
@@ -2748,5 +2921,13 @@ export class MailStore {
         if (attachment.content) keep.run(Number(result.lastInsertRowid), attachment.content);
       }
     });
+  }
+
+  setPreviewIfEmpty(messageId: number, preview: string): void {
+    if (!preview) return;
+    this.sql("UPDATE messages SET preview = ? WHERE id = ? AND preview = ''").run(
+      preview,
+      messageId,
+    );
   }
 }
