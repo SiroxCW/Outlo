@@ -250,12 +250,13 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
   const [openChildren, setOpenChildren] = useState<MessageSummary[]>([]);
   // The rows picked in this list, as it shows them now.
   const activePicked = picked && picked.source === source && !searching ? picked : undefined;
-  const pickedRows = activePicked?.rows.map((row) => {
+  const shownNow = (row: PickedRow): PickedRow => {
     const entry = row.child
       ? openChildren.find((child) => child.id === row.entry.id)
       : source?.peek(row.entry.id)?.entry;
     return entry ? { ...row, entry } : row;
-  });
+  };
+  const pickedRows = activePicked?.rows.map(shownNow);
   // Picks rows of the list: one opens, two or more stay picked, none closes what is open.
   const pick = (rows: PickedRow[]) => {
     if (rows.length < 2) {
@@ -291,7 +292,9 @@ function Shell({ settings, session }: { settings: Settings; session: SessionInfo
       .map((entry) => entry.id);
     return ids.includes(message.id) ? ids : [message.id];
   };
-  const rowsOf = (target: Target) => (target === 'selection' ? pickedRows : target);
+  // Rows of their own were taken when their menu opened. The menu stays open while it ticks a
+  // category, so it has to see them as they are now.
+  const rowsOf = (target: Target) => (target === 'selection' ? pickedRows : target.map(shownNow));
   // The messages an action is for.
   const targetIds = (target: Target, reach: Reach) => {
     const rows = rowsOf(target);
